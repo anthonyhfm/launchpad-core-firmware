@@ -158,10 +158,12 @@ pub fn set_palette(index: u8, velocity: u8) {
     set_palette_raw(rotation::to_raw(index), velocity);
 }
 
-pub(crate) fn set_legacy_user_top_cc(controller: u8, colour: u8) {
-    if let Some(index) = Model::current().legacy_top_cc_index(controller) {
-        set_palette(index, colour);
-    }
+pub(crate) fn set_legacy_button_cc(controller: u8, colour: u8) -> bool {
+    let Some(index) = Model::current().legacy_button_cc_index(controller) else {
+        return false;
+    };
+    set_palette(index, colour);
+    true
 }
 
 #[inline(never)]

@@ -55,11 +55,13 @@ impl App for ProgrammerApp {
                 }
             }
             0xb0 => {
-                if (90..=99).contains(&event.data1) {
-                    led::set_palette(event.data1, event.data2);
+                if !led::set_legacy_button_cc(idx, event.data2) && (90..=99).contains(&idx) {
+                    led::set_palette(idx, event.data2);
                 }
             }
-            0xb5 => led::set_legacy_user_top_cc(event.data1, event.data2),
+            0xb5 => {
+                led::set_legacy_button_cc(idx, event.data2);
+            }
             _ => {}
         }
     }

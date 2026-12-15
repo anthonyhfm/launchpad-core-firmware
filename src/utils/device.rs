@@ -97,6 +97,13 @@ impl Model {
         }
     }
 
+    pub fn legacy_button_cc_index(self, wire: u8) -> Option<u8> {
+        match self {
+            Self::Pro if wire != 99 => self.physical_index(wire, true),
+            _ => self.legacy_top_cc_index(wire),
+        }
+    }
+
     pub fn physical_index(self, wire: u8, cc: bool) -> Option<u8> {
         let index = if self == Self::Mk2 && cc {
             self.legacy_top_cc_index(wire).unwrap_or(wire)

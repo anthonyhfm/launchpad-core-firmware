@@ -121,7 +121,9 @@ impl App for PerformanceApp {
                 )))]
                 led::set_palette(event.data1, event.data2);
             }
-            0xb0 if event.status == 0xb5 => led::set_legacy_user_top_cc(event.data1, event.data2),
+            0xb0 if event.status == 0xb5 => {
+                led::set_legacy_button_cc(event.data1, event.data2);
+            }
             _ => {}
         }
     }
