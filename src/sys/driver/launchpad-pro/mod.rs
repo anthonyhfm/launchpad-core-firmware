@@ -31,7 +31,7 @@ type SharedAppHost = Mutex<ThreadModeRawMutex, AppHost>;
 async fn main(_spawner: Spawner) {
     static GRID: StaticCell<grid::Grid> = StaticCell::new();
     static RUNTIME_DRIVER: StaticCell<runtime::RuntimeDriver> = StaticCell::new();
-    static APP_HOST: StaticCell<SharedAppHost> = StaticCell::new();
+    static APP_HOST: SharedAppHost = Mutex::new(AppHost::new(AppId::Boot));
 
     unsafe {
         (*cortex_m::peripheral::SCB::PTR)
@@ -69,14 +69,12 @@ async fn main(_spawner: Spawner) {
     usb::init_event_queues();
     usb::init();
 
-    let grid = GRID.init(grid::Grid::new());
-    let flash = Flash::new();
-    let runtime_driver = RUNTIME_DRIVER.init(runtime::RuntimeDriver::new(grid, flash));
+    let grid = GRID.init_with(grid::Grid::new);
+    let runtime_driver = RUNTIME_DRIVER.init_with(|| runtime::RuntimeDriver::new(grid, Flash::new()));
     driver::install(runtime_driver);
     settings::load();
 
-    let app_host = APP_HOST.init(Mutex::new(AppHost::new(AppId::Boot)));
-    app_host.lock().await.init();
+    APP_HOST.lock().await.init();
     leds::start_scan(grid as *mut grid::Grid);
     grid.start_adc_scan();
 
@@ -93,7 +91,7 @@ async fn main(_spawner: Spawner) {
             grid.tick_200hz();
         }
 
-        let mut app_host_guard = app_host.lock().await;
+        let mut app_host_guard = APP_HOST.lock().await;
 
         // USB RX is serviced by the PMA interrupt.  Keep MIDI ahead of the
         // surface-event drain so a host note-on/note-off pair is not delayed
@@ -126,13 +124,19 @@ async fn main(_spawner: Spawner) {
             }
         }
 
-        while let Some(message) = usb::dequeue_sysex_message() {
-            app_host_guard.receive_sysex(message.port, &message.data[..message.len]);
-        }
+        drain_usb_sysex(&mut app_host_guard);
 
         drop(app_host_guard);
 
         grid.tick_1khz_start();
+    }
+}
+
+// Keep the owned SysEx buffer outside the main task's poll frame.
+#[inline(never)]
+fn drain_usb_sysex(app_host: &mut AppHost) {
+    while let Some(message) = usb::dequeue_sysex_message() {
+        app_host.receive_sysex(message.port, &message.data[..message.len]);
     }
 }
 

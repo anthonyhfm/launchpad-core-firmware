@@ -2,7 +2,9 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
 pub(super) const PAD_COUNT: usize = 64;
-pub(super) const PAD_PRESS_THRESHOLD: u16 = 0x0081;
+// Stock 483 selects these raw M0 thresholds at 0x08025084 and requires
+// the sample to be strictly above the threshold at 0x08024d8a.
+pub(super) const PAD_PRESS_THRESHOLDS: [u16; 4] = [0x0080, 0x0260, 0x0440, 0x0620];
 pub(super) const PAD_RELEASE_THRESHOLD: u16 = 0x0008;
 const PAD_RELEASE_CONFIRM_FRAMES: u8 = 3;
 
@@ -39,10 +41,16 @@ impl M0InputFilter {
         true
     }
 
-    pub(super) fn pad_state(&mut self, index: usize, was_pressed: bool, raw: u16) -> bool {
+    pub(super) fn pad_state(
+        &mut self,
+        index: usize,
+        was_pressed: bool,
+        raw: u16,
+        press_threshold: u16,
+    ) -> bool {
         if !was_pressed {
             self.pad_release_count[index] = 0;
-            return raw >= PAD_PRESS_THRESHOLD;
+            return raw > press_threshold;
         }
 
         if raw > PAD_RELEASE_THRESHOLD {
@@ -64,6 +72,19 @@ impl M0InputFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PRESS_THRESHOLD: u16 = PAD_PRESS_THRESHOLDS[0];
+    const PRESS_SAMPLE: u16 = PRESS_THRESHOLD + 1;
+
+    #[test]
+    fn each_trigger_level_uses_its_own_strict_press_threshold() {
+        let mut filter = M0InputFilter::new();
+        for threshold in PAD_PRESS_THRESHOLDS {
+            assert!(!filter.pad_state(0, false, threshold, threshold));
+            assert!(filter.pad_state(0, false, threshold + 1, threshold));
+            assert!(filter.pad_state(0, true, PAD_RELEASE_THRESHOLD + 1, threshold));
+        }
+    }
 
     #[test]
     fn accepts_only_fresh_forward_counters() {
@@ -92,64 +113,64 @@ mod tests {
         let mut filter = M0InputFilter::new();
         let mut pressed = false;
 
-        pressed = filter.pad_state(0, pressed, PAD_PRESS_THRESHOLD);
+        pressed = filter.pad_state(0, pressed, PRESS_SAMPLE, PRESS_THRESHOLD);
         assert!(pressed);
-        pressed = filter.pad_state(0, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(0, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(pressed);
-        pressed = filter.pad_state(0, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(0, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(pressed);
-        pressed = filter.pad_state(0, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(0, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(!pressed);
-        assert!(!filter.pad_state(0, pressed, PAD_RELEASE_THRESHOLD));
+        assert!(!filter.pad_state(0, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD));
     }
 
     #[test]
     fn hysteresis_sample_resets_release_confirmation() {
         let mut filter = M0InputFilter::new();
-        let mut pressed = filter.pad_state(7, false, PAD_PRESS_THRESHOLD);
+        let mut pressed = filter.pad_state(7, false, PRESS_SAMPLE, PRESS_THRESHOLD);
 
-        pressed = filter.pad_state(7, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(7, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(pressed);
-        pressed = filter.pad_state(7, pressed, PAD_RELEASE_THRESHOLD + 1);
+        pressed = filter.pad_state(7, pressed, PAD_RELEASE_THRESHOLD + 1, PRESS_THRESHOLD);
         assert!(pressed);
-        pressed = filter.pad_state(7, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(7, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(pressed);
-        pressed = filter.pad_state(7, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(7, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(pressed);
-        pressed = filter.pad_state(7, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(7, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(!pressed);
     }
 
     #[test]
     fn duplicate_frames_do_not_advance_release_confirmation() {
         let mut filter = M0InputFilter::new();
-        let mut pressed = filter.pad_state(12, false, PAD_PRESS_THRESHOLD);
+        let mut pressed = filter.pad_state(12, false, PRESS_SAMPLE, PRESS_THRESHOLD);
 
         for counter in [10, 10, 11, 11] {
             if filter.accept_frame(counter) {
-                pressed = filter.pad_state(12, pressed, PAD_RELEASE_THRESHOLD);
+                pressed = filter.pad_state(12, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
             }
             assert!(pressed);
         }
 
         assert!(filter.accept_frame(12));
-        pressed = filter.pad_state(12, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(12, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(!pressed);
     }
 
     #[test]
     fn stream_reset_discards_partial_release() {
         let mut filter = M0InputFilter::new();
-        let mut pressed = filter.pad_state(63, false, PAD_PRESS_THRESHOLD);
+        let mut pressed = filter.pad_state(63, false, PRESS_SAMPLE, PRESS_THRESHOLD);
 
-        pressed = filter.pad_state(63, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(63, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(pressed);
         filter.reset_stream();
-        pressed = filter.pad_state(63, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(63, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(pressed);
-        pressed = filter.pad_state(63, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(63, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(pressed);
-        pressed = filter.pad_state(63, pressed, PAD_RELEASE_THRESHOLD);
+        pressed = filter.pad_state(63, pressed, PAD_RELEASE_THRESHOLD, PRESS_THRESHOLD);
         assert!(!pressed);
     }
 }

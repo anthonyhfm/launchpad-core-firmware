@@ -11,7 +11,7 @@ pub const USB_CONFIG: UsbDeviceConfig = UsbDeviceConfig {
     max_power_ma: 500,
     manufacturer: "Focusrite A.E. Ltd",
     product: "Launchpad Pro",
-    serial_number: "COREFW-PRO",
+    serial_number: "COREFW-KAS",
     port1_name: "PRO (DAW)",
     port2_name: "PRO (MIDI)",
     use_ep2_for_out: false,

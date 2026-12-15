@@ -7,11 +7,13 @@
 //! firmware's `pad_calculate` (200 Hz pad state machine) and
 //! `surface_checkswitches` (1 kHz digital switch debounce) routines, reverse
 //! engineered from the original firmware disassembly. The pad state machine
-//! in particular replicates the exact hysteresis/deadband/arm-confirm
-//! sequence used to prevent double-triggering on pressure-sensitive pads.
+//! in particular replicates the reference hysteresis/deadband/arm-confirm
+//! sequence at the default trigger level.
 
 use heapless::spsc::{Consumer, Producer, Queue};
 use static_cell::StaticCell;
+
+use crate::sys::settings;
 
 pub const PAD_COUNT: usize = 64;
 pub const SIDE_BUTTON_COUNT: usize = 32;
@@ -26,17 +28,28 @@ const ADC_BANK_SIZE: usize = 16;
 
 // --- Pad calibration constants (from PadCalibration / pad_setcalibration) ---
 // Reference: pad_setcalibration(0x100, 0x3ff, 0x200, 0x301)
-const CAL_FLOOR_IDLE: u16 = 0x100; // 256 - idle press threshold (10-bit ADC domain)
+const CAL_FLOOR_IDLE: u16 = 0x100; // 256 - idle calibration floor (10-bit ADC domain)
 const CAL_FLOOR_ACTIVE: u16 = 0xf6; // max(4, 256-10) = 246 - hysteresis floor once non-idle
 const CAL_DEADBAND: u16 = 0x50; // 80 - must exceed floor by this much before any velocity math runs
 const CAL_AT_START: u16 = 0x200; // 512
 const CAL_AT_END: u16 = 0x301; // 769
 const CAL_AT_RANGE: u16 = CAL_AT_END - CAL_AT_START; // 257
 
-// Velocity curve index scaling: idx = clamp(400*overshoot / (floor_idle+320), 0, 511)
+// Scale the ADC overshoot to an index into the reference velocity curve.
 const VELOCITY_SCALE_NUM: u32 = 0x190; // 400
 const VELOCITY_SCALE_DEN: u32 = CAL_FLOOR_IDLE as u32 + 0x140; // 576
-const VELOCITY_INDEX_MAX: u32 = 0x1ff; // 511
+
+const FIRST_NONZERO_VELOCITY_INDEX: u32 = 15;
+const NORMAL_PRESS_THRESHOLD: u16 = CAL_FLOOR_IDLE
+    + CAL_DEADBAND
+    + (FIRST_NONZERO_VELOCITY_INDEX * VELOCITY_SCALE_DEN)
+        .div_ceil(VELOCITY_SCALE_NUM) as u16;
+const PAD_PRESS_THRESHOLDS: [u16; settings::PAD_TRIGGER_LEVELS as usize] = [
+    NORMAL_PRESS_THRESHOLD - 64,
+    NORMAL_PRESS_THRESHOLD,
+    NORMAL_PRESS_THRESHOLD + 64,
+    NORMAL_PRESS_THRESHOLD + 128,
+];
 
 const FAST_FIRE_VELOCITY: u8 = 0x7e; // vel > 126 (i.e. == 127) fires immediately, bypassing arm-confirm
 const ARM_CONFIRM_TICKS: u8 = 1; // 200Hz ticks required before a non-saturated hit fires a note-on
@@ -53,44 +66,35 @@ const PAD_STATE_ARMING: u8 = 1;
 const PAD_STATE_HELD: u8 = 2;
 const PAD_STATE_RELEASING: u8 = 3;
 
-/// Default (curve 1) pad velocity lookup table, 512 entries mapping a
-/// normalized overshoot index (0..511) to a MIDI velocity (0..127).
-/// Extracted byte-for-byte from the reference firmware's PADVELOCITY table.
+const VELOCITY_BLOCK_BASE: [u8; 15] = [0, 1, 2, 2, 3, 4, 6, 8, 11, 15, 20, 27, 37, 50, 68];
 #[rustfmt::skip]
-const PADVELOCITY: [u8; 512] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4,
-    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
-    4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
-    5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6,
-    6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7,
-    7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8,
-    8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
-    9, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11,
-    11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 12, 13, 13,
-    13, 13, 13, 13, 13, 13, 14, 14, 14, 14, 14, 14, 14, 14, 15, 15,
-    15, 15, 15, 15, 15, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17,
-    17, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 20, 20, 20,
-    20, 20, 21, 21, 21, 21, 21, 22, 22, 22, 22, 22, 23, 23, 23, 23,
-    23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 26, 26, 27, 27, 27,
-    27, 28, 28, 28, 28, 29, 29, 29, 29, 30, 30, 30, 31, 31, 31, 31,
-    32, 32, 32, 33, 33, 33, 34, 34, 34, 35, 35, 35, 36, 36, 36, 37,
-    37, 37, 38, 38, 38, 39, 39, 40, 40, 40, 41, 41, 41, 42, 42, 43,
-    43, 43, 44, 44, 45, 45, 46, 46, 46, 47, 47, 48, 48, 49, 49, 50,
-    50, 51, 51, 51, 52, 52, 53, 53, 54, 54, 55, 56, 56, 57, 57, 58,
-    58, 59, 59, 60, 60, 61, 62, 62, 63, 63, 64, 65, 65, 66, 66, 67,
-    68, 68, 69, 70, 70, 71, 72, 72, 73, 75, 78, 80, 82, 85, 87, 89,
-    92, 94, 96, 99, 101, 104, 106, 108, 111, 113, 115, 118, 120, 122, 125, 127,
-    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
-    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+const VELOCITY_BLOCK_RISES: [u32; VELOCITY_BLOCK_BASE.len()] = [
+    0x0000_4000, 0x0020_0000, 0x0000_0000, 0x0000_0080, 0x0000_0200,
+    0x0080_0008, 0x0100_0200, 0x0801_0020, 0x2020_2010, 0x1041_0410,
+    0x1111_0842, 0x4924_8911, 0x552a_5252, 0x56b5_56a9, 0x0000_00b6,
 ];
+
+const fn pad_velocity(index: u32) -> u8 {
+    if index >= 479 {
+        return 127;
+    }
+    if index >= 457 {
+        return 75 + ((26 * (index - 457) + 7) / 11) as u8;
+    }
+
+    let block = (index / 32) as usize;
+    let offset = index % 32;
+    let steps = VELOCITY_BLOCK_RISES[block] & ((1 << offset) - 1);
+    VELOCITY_BLOCK_BASE[block] + steps.count_ones() as u8
+}
+
+const _: () = {
+    assert!(pad_velocity(FIRST_NONZERO_VELOCITY_INDEX - 1) == 0);
+    assert!(pad_velocity(FIRST_NONZERO_VELOCITY_INDEX) == 1);
+    assert!(
+        PAD_PRESS_THRESHOLDS[settings::DEFAULT_PAD_TRIGGER_LEVEL as usize] == NORMAL_PRESS_THRESHOLD
+    );
+};
 
 const PADADC: [u8; PAD_COUNT] = [
     49, 51, 53, 55, 57, 59, 61, 63, 33, 35, 37, 39, 41, 43, 45, 47, 17, 19, 21, 23, 25, 27, 29, 31,
@@ -271,8 +275,10 @@ impl Inputs {
     }
 
     pub fn tick_200hz(&mut self) {
+        let press_threshold =
+            settings::with(|s| PAD_PRESS_THRESHOLDS[s.pad_trigger_level as usize]);
         for sensor in 0..PAD_COUNT {
-            self.process_pad(sensor);
+            self.process_pad(sensor, press_threshold);
         }
     }
 
@@ -282,46 +288,48 @@ impl Inputs {
     /// disassembly to exactly reproduce its deadband, hysteresis,
     /// arm-confirm and re-arm-suppression behaviour - the mechanisms that
     /// prevent double-triggering.
-    fn process_pad(&mut self, sensor: usize) {
+    fn process_pad(&mut self, sensor: usize, press_threshold: u16) {
         let adc_max = self.adc_max[sensor];
         let state = self.pad_state[sensor];
 
-        let floor = if state != PAD_STATE_IDLE {
-            CAL_FLOOR_ACTIVE
-        } else {
-            CAL_FLOOR_IDLE
-        };
-
-        if adc_max <= floor {
-            self.process_below_threshold(sensor, state);
+        if state == PAD_STATE_IDLE && adc_max < press_threshold {
+            // Discard rejected peaks so lowering the threshold cannot trigger an
+            // old touch on the next scan.
+            self.adc_max[sensor] = 0;
             return;
         }
 
-        let diff = adc_max - floor;
-        if diff <= CAL_DEADBAND {
+        let floor = if state == PAD_STATE_IDLE {
+            CAL_FLOOR_IDLE
+        } else {
+            CAL_FLOOR_ACTIVE
+        };
+        // The lightest level admits touches below the stock velocity curve.
+        // Give them velocity 1 and retain the original 10-count hysteresis.
+        let light_touch = press_threshold < NORMAL_PRESS_THRESHOLD
+            && adc_max >= press_threshold - (CAL_FLOOR_IDLE - floor);
+        let diff = adc_max.saturating_sub(floor);
+        if diff <= CAL_DEADBAND && !light_touch {
             // Inside the deadband: treated identically to being below the floor.
             self.process_below_threshold(sensor, state);
             return;
         }
 
-        let overshoot = diff - CAL_DEADBAND;
-        let velocity = self.velocity_for_overshoot(overshoot);
+        let overshoot = diff.saturating_sub(CAL_DEADBAND);
+        let velocity = self.velocity_for_overshoot(overshoot).max(u8::from(light_touch));
 
         match state {
             PAD_STATE_IDLE => {
-                if velocity != 0 {
-                    if velocity > FAST_FIRE_VELOCITY {
-                        // Already-saturated hit: fire immediately, skipping
-                        // the arm-confirm delay. NOTE: adc_max is
-                        // deliberately NOT cleared here, matching the
-                        // reference exactly (verified against disassembly).
-                        self.pad_time[sensor] = AT_HOLDOFF_TICKS;
-                        self.capture_pad_velocity(sensor, velocity);
-                        self.pad_state[sensor] = PAD_STATE_HELD;
-                    } else {
-                        self.pad_state[sensor] = PAD_STATE_ARMING;
-                        self.pad_time[sensor] = ARM_CONFIRM_TICKS;
-                    }
+                if velocity > FAST_FIRE_VELOCITY {
+                    // Already-saturated hit: fire immediately, skipping
+                    // the arm-confirm delay. Keep adc_max for this transition,
+                    // as in the reference implementation.
+                    self.pad_time[sensor] = AT_HOLDOFF_TICKS;
+                    self.capture_pad_velocity(sensor, velocity);
+                    self.pad_state[sensor] = PAD_STATE_HELD;
+                } else {
+                    self.pad_state[sensor] = PAD_STATE_ARMING;
+                    self.pad_time[sensor] = ARM_CONFIRM_TICKS;
                 }
             }
             PAD_STATE_ARMING => {
@@ -376,10 +384,6 @@ impl Inputs {
 
     fn process_below_threshold(&mut self, sensor: usize, state: u8) {
         match state {
-            PAD_STATE_IDLE => {
-                // Nothing to do; adc_max is intentionally left as-is
-                // (harmless peak-hold residue below the idle floor).
-            }
             PAD_STATE_ARMING => {
                 self.pad_time[sensor] = self.pad_time[sensor].saturating_sub(1);
                 if self.pad_time[sensor] == 0 {
@@ -418,9 +422,8 @@ impl Inputs {
             return 0x7f;
         }
 
-        let idx = (VELOCITY_SCALE_NUM * overshoot as u32 / VELOCITY_SCALE_DEN)
-            .min(VELOCITY_INDEX_MAX) as usize;
-        PADVELOCITY[idx]
+        let index = VELOCITY_SCALE_NUM * u32::from(overshoot) / VELOCITY_SCALE_DEN;
+        pad_velocity(index)
     }
 }
 

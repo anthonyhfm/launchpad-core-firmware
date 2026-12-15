@@ -14,7 +14,13 @@ const SETTINGS_DATA_OFFSET: usize = SETTINGS_CRC_OFFSET + SETTINGS_CRC_SIZE;
 const BASIC_SETTINGS_SIZE: usize = 7;
 const PALETTE_OFFSET: usize = SETTINGS_DATA_OFFSET + BASIC_SETTINGS_SIZE;
 const CUSTOM_PALETTE_BYTES: usize = 3 * 3 * 128;
-const SETTINGS_WIRE_SIZE: usize = PALETTE_OFFSET + CUSTOM_PALETTE_BYTES;
+const BASE_WIRE_SIZE: usize = PALETTE_OFFSET + CUSTOM_PALETTE_BYTES;
+#[cfg(feature = "pad-trigger-threshold")]
+pub const PAD_TRIGGER_LEVELS: u8 = 4;
+#[cfg(feature = "pad-trigger-threshold")]
+pub const DEFAULT_PAD_TRIGGER_LEVEL: u8 = if cfg!(feature = "launchpad-pro") { 1 } else { 0 };
+const SETTINGS_WIRE_SIZE: usize =
+    BASE_WIRE_SIZE + cfg!(feature = "pad-trigger-threshold") as usize;
 
 #[cfg(feature = "launchpad-pro-mk3")]
 const _: () = assert!(
@@ -31,6 +37,8 @@ pub struct Settings {
     pub aftertouch_curve: u8,
     pub palette: u8,
     pub mirror_enabled: u8,
+    #[cfg(feature = "pad-trigger-threshold")]
+    pub pad_trigger_level: u8,
     pub custom_palette: [[[u8; 128]; 3]; 3],
 }
 
@@ -44,6 +52,8 @@ impl Settings {
             aftertouch_curve: 0,
             palette: 0,
             mirror_enabled: 0,
+            #[cfg(feature = "pad-trigger-threshold")]
+            pad_trigger_level: DEFAULT_PAD_TRIGGER_LEVEL,
             custom_palette: [[[0; 128]; 3]; 3],
         }
     }
@@ -57,6 +67,8 @@ impl Settings {
             aftertouch_curve: 0,
             palette: 0,
             mirror_enabled: 0,
+            #[cfg(feature = "pad-trigger-threshold")]
+            pad_trigger_level: DEFAULT_PAD_TRIGGER_LEVEL,
             custom_palette: [[[0; 128]; 3]; 3],
         }
     }
@@ -82,6 +94,10 @@ impl Settings {
         }
         if self.mirror_enabled > 1 {
             self.mirror_enabled = 0;
+        }
+        #[cfg(feature = "pad-trigger-threshold")]
+        if self.pad_trigger_level >= PAD_TRIGGER_LEVELS {
+            self.pad_trigger_level = DEFAULT_PAD_TRIGGER_LEVEL;
         }
     }
 
@@ -125,40 +141,46 @@ impl Settings {
         out[SETTINGS_DATA_OFFSET + 6] = self.mirror_enabled;
 
         let mut pos = PALETTE_OFFSET;
-        for slot in self.custom_palette {
+        for slot in &self.custom_palette {
             for channel in slot {
-                out[pos..pos + 128].copy_from_slice(&channel);
+                out[pos..pos + 128].copy_from_slice(channel);
                 pos += 128;
             }
+        }
+        #[cfg(feature = "pad-trigger-threshold")]
+        {
+            out[BASE_WIRE_SIZE] = self.pad_trigger_level;
         }
 
         let crc = crc32(&out[SETTINGS_DATA_OFFSET..SETTINGS_WIRE_SIZE]);
         out[SETTINGS_CRC_OFFSET..SETTINGS_DATA_OFFSET].copy_from_slice(&crc.to_le_bytes());
     }
 
-    fn decode(input: &[u8]) -> Self {
-        let mut settings = Self::defaults();
+    fn decode_into(&mut self, input: &[u8]) {
+        self.brightness = input[SETTINGS_DATA_OFFSET];
+        self.velocity_enabled = input[SETTINGS_DATA_OFFSET + 1];
+        self.velocity_curve = input[SETTINGS_DATA_OFFSET + 2];
+        self.aftertouch_mode = input[SETTINGS_DATA_OFFSET + 3];
+        self.aftertouch_curve = input[SETTINGS_DATA_OFFSET + 4];
+        self.palette = input[SETTINGS_DATA_OFFSET + 5];
+        self.mirror_enabled = input[SETTINGS_DATA_OFFSET + 6];
 
-        settings.brightness = input[SETTINGS_DATA_OFFSET];
-        settings.velocity_enabled = input[SETTINGS_DATA_OFFSET + 1];
-        settings.velocity_curve = input[SETTINGS_DATA_OFFSET + 2];
-        settings.aftertouch_mode = input[SETTINGS_DATA_OFFSET + 3];
-        settings.aftertouch_curve = input[SETTINGS_DATA_OFFSET + 4];
-        settings.palette = input[SETTINGS_DATA_OFFSET + 5];
-        settings.mirror_enabled = input[SETTINGS_DATA_OFFSET + 6];
-
-        if input.len() >= SETTINGS_WIRE_SIZE {
-            let mut pos = PALETTE_OFFSET;
-            for slot in 0..3 {
-                for channel in 0..3 {
-                    settings.custom_palette[slot][channel].copy_from_slice(&input[pos..pos + 128]);
-                    pos += 128;
-                }
+        let mut pos = PALETTE_OFFSET;
+        for slot in 0..3 {
+            for channel in 0..3 {
+                self.custom_palette[slot][channel].copy_from_slice(&input[pos..pos + 128]);
+                pos += 128;
             }
         }
+        #[cfg(feature = "pad-trigger-threshold")]
+        {
+            self.pad_trigger_level = input
+                .get(BASE_WIRE_SIZE)
+                .copied()
+                .unwrap_or(DEFAULT_PAD_TRIGGER_LEVEL);
+        }
 
-        settings.sanitize();
-        settings
+        self.sanitize();
     }
 }
 
@@ -189,6 +211,16 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
 }
 
 pub fn load() {
+    let settings_changed = load_from_flash();
+    driver::set_brightness(with(|settings| settings.brightness));
+    if settings_changed {
+        save();
+    }
+}
+
+// Release the read buffer before allocating the save buffer on 20 KiB targets.
+#[inline(never)]
+fn load_from_flash() -> bool {
     // Device drivers may need to move settings away from storage owned by the
     // stock firmware before the normal logical settings mapping is accessed.
     driver::prepare_settings_storage(SETTINGS_WIRE_SIZE, validate_wire_image);
@@ -204,31 +236,18 @@ pub fn load() {
         driver::read_flash(0, &mut buf[..read_len]);
     }
 
-    if read_len < SETTINGS_WIRE_SIZE || !validate_wire_image(&buf) {
-        let mut settings = Settings::defaults();
+    let settings = unsafe { &mut *SETTINGS.inner.get() };
+    let Some(wire_len) = valid_wire_len(&buf[..read_len]) else {
+        *settings = Settings::defaults();
         settings.fill_empty_custom_palettes();
+        return true;
+    };
 
-        unsafe {
-            *SETTINGS.inner.get() = settings;
-        }
-        driver::set_brightness(with(|settings| settings.brightness));
-        save();
-        return;
-    }
-
-    let mut settings = Settings::decode(&buf);
-    let settings_changed = settings.fill_empty_custom_palettes();
-
-    unsafe {
-        *SETTINGS.inner.get() = settings;
-    }
-    driver::set_brightness(with(|settings| settings.brightness));
-
-    if settings_changed {
-        save();
-    }
+    settings.decode_into(&buf[..wire_len]);
+    settings.fill_empty_custom_palettes()
 }
 
+#[inline(never)]
 pub fn save() {
     let flash_size = driver::flash_size() as usize;
     let write_len = min_usize(
@@ -249,12 +268,12 @@ const fn min_usize(a: usize, b: usize) -> usize {
 }
 
 fn validate_wire_image(input: &[u8]) -> bool {
-    if input.len() < SETTINGS_WIRE_SIZE {
-        return false;
-    }
+    valid_wire_len(input).is_some()
+}
 
-    if input[..SETTINGS_MAGIC.len()] != SETTINGS_MAGIC {
-        return false;
+fn valid_wire_len(input: &[u8]) -> Option<usize> {
+    if input.len() < BASE_WIRE_SIZE || input[..SETTINGS_MAGIC.len()] != SETTINGS_MAGIC {
+        return None;
     }
 
     let stored_crc = u32::from_le_bytes([
@@ -263,9 +282,16 @@ fn validate_wire_image(input: &[u8]) -> bool {
         input[SETTINGS_CRC_OFFSET + 2],
         input[SETTINGS_CRC_OFFSET + 3],
     ]);
-    let computed_crc = crc32(&input[SETTINGS_DATA_OFFSET..SETTINGS_WIRE_SIZE]);
 
-    stored_crc == computed_crc
+    // Older images end after the palettes. Use their CRC to distinguish them from
+    // an extended image even when flash has data directly after the old record.
+    if SETTINGS_WIRE_SIZE > BASE_WIRE_SIZE
+        && input.len() >= SETTINGS_WIRE_SIZE
+        && stored_crc == crc32(&input[SETTINGS_DATA_OFFSET..SETTINGS_WIRE_SIZE])
+    {
+        return Some(SETTINGS_WIRE_SIZE);
+    }
+    (stored_crc == crc32(&input[SETTINGS_DATA_OFFSET..BASE_WIRE_SIZE])).then_some(BASE_WIRE_SIZE)
 }
 
 fn crc32(bytes: &[u8]) -> u32 {

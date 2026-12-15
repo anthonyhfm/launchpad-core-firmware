@@ -12,13 +12,14 @@ use embedded_hal_nb::serial::Read;
 
 use crate::sys::driver::common::storage::ExtFlash;
 use super::input_filter::{
-    M0InputFilter, PAD_COUNT as M0_PAD_COUNT, PAD_PRESS_THRESHOLD as M0_PAD_PRESS_THRESHOLD,
+    M0InputFilter, PAD_COUNT as M0_PAD_COUNT, PAD_PRESS_THRESHOLDS as M0_PAD_PRESS_THRESHOLDS,
 };
 use super::led::LedSystem;
 use super::map::{BUTTON_REMAP, BUTTON_REMAP_SIZE, LED_REMAP_SIZE};
 use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
 use crate::app::SurfaceEvent;
 use crate::sys::driver::Driver;
+use crate::sys::settings;
 
 const M0_UART_BAUD_FIRMWARE: u32 = 0x005B_3EF5;
 const M0_UART_BAUD_BOOTLOADER: u32 = 0x005A_CA30;
@@ -45,6 +46,7 @@ const M0_BTN_DIGITAL_OFFSET: usize = 0x84;
 const M0_SIDE_AUX_BYTE_INDEX: usize = 1;
 const M0_SIDE_SETUP_BIT: u8 = 0x40;
 const M0_SIDE_SHIFT_BIT: u8 = 0x80;
+const M0_VELOCITY_FLOOR: u16 = 0x0081;
 const M0_PAD_MAX_VALUE: u16 = 0x0c40;
 const M0_TX_FAIL_RESET_THRESHOLD: u8 = 4;
 const M0_LED_BRIGHTNESS_RAW: [u8; 8] = [0, 36, 72, 109, 145, 182, 218, 255];
@@ -870,11 +872,13 @@ impl M0Link {
     }
 
     fn process_frame(&mut self) -> Option<SurfaceEvent> {
+        let press_threshold =
+            settings::with(|s| M0_PAD_PRESS_THRESHOLDS[s.pad_trigger_level as usize]);
         for i in 0..M0_PAD_COUNT {
             let off = M0_BTN_DATA_OFFSET + 2 * i;
             let raw = u16::from_le_bytes([self.frame.bytes[off], self.frame.bytes[off + 1]]);
             let was = self.pad_pressed[i];
-            let is = self.input_filter.pad_state(i, was, raw);
+            let is = self.input_filter.pad_state(i, was, raw, press_threshold);
 
             if is != was {
                 self.pad_pressed[i] = is;
@@ -1105,15 +1109,15 @@ fn map_control(control: u8, pressed: bool, raw: u16) -> Option<SurfaceEvent> {
 }
 
 fn raw_to_velocity(raw: u16) -> u8 {
-    if raw <= M0_PAD_PRESS_THRESHOLD {
+    if raw <= M0_VELOCITY_FLOOR {
         return 1;
     }
     if raw >= M0_PAD_MAX_VALUE {
         return 127;
     }
 
-    let span = (M0_PAD_MAX_VALUE - M0_PAD_PRESS_THRESHOLD) as u32;
-    1 + (((raw - M0_PAD_PRESS_THRESHOLD) as u32 * 126) / span) as u8
+    let span = (M0_PAD_MAX_VALUE - M0_VELOCITY_FLOOR) as u32;
+    1 + (((raw - M0_VELOCITY_FLOOR) as u32 * 126) / span) as u8
 }
 
 fn now_ms() -> u64 {

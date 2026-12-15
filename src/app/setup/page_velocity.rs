@@ -9,6 +9,8 @@ use crate::sys::{led, settings};
 const TOGGLE_BUTTON: u8 = 31;
 const CURVE_START: u8 = 21;
 const CURVE_END: u8 = 23;
+#[cfg(feature = "pad-trigger-threshold")]
+const PAD_TRIGGER_START: u8 = 25;
 
 pub struct VelocityPage {
     text: Text,
@@ -45,6 +47,15 @@ impl VelocityPage {
             }
         }
     }
+
+    #[cfg(feature = "pad-trigger-threshold")]
+    fn draw_pad_trigger_selector(&self) {
+        let selected = settings::with(|s| s.pad_trigger_level);
+        for level in 0..settings::PAD_TRIGGER_LEVELS {
+            let color = if level == selected { 0x3070ff } else { 0x101010 };
+            led::set(PAD_TRIGGER_START + level, color);
+        }
+    }
 }
 
 impl Page for VelocityPage {
@@ -52,6 +63,8 @@ impl Page for VelocityPage {
         led::set_raw(69, 0x551500);
         self.text.draw();
         self.draw();
+        #[cfg(feature = "pad-trigger-threshold")]
+        self.draw_pad_trigger_selector();
     }
 
     fn on_surface(&mut self, event: SurfaceEvent) {
@@ -64,6 +77,15 @@ impl Page for VelocityPage {
                 s.velocity_enabled = if s.velocity_enabled != 0 { 0 } else { 1 };
             });
             self.draw();
+            return;
+        }
+
+        #[cfg(feature = "pad-trigger-threshold")]
+        if (PAD_TRIGGER_START..PAD_TRIGGER_START + settings::PAD_TRIGGER_LEVELS)
+            .contains(&event.index)
+        {
+            settings::update(|s| s.pad_trigger_level = event.index - PAD_TRIGGER_START);
+            self.draw_pad_trigger_selector();
             return;
         }
 

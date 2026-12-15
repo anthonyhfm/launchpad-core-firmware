@@ -8,7 +8,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
-version = "1.2.0"
+version = "2.0.0"
 publish = false
 license = "GPL-3.0-only"
 authors = [
@@ -63,10 +63,12 @@ default = []
 no-setup-btn = []
 pressure-sensitive = []
 rgb-color = []
+pad-trigger-threshold = []
 
 launchpad-x = [
   "no-setup-btn",
   "pressure-sensitive",
+  "pad-trigger-threshold",
   "rgb-color",
   "dep:critical-section",
   "dep:embassy-executor",
@@ -124,6 +126,7 @@ launchpad-mk2 = [
 
 launchpad-pro = [
   "pressure-sensitive",
+  "pad-trigger-threshold",
   "rgb-color",
   "dep:critical-section",
   "critical-section/restore-state-u8",
@@ -143,6 +146,7 @@ launchpad-pro = [
 
 launchpad-pro-mk3 = [
   "pressure-sensitive",
+  "pad-trigger-threshold",
   "rgb-color",
   "dep:critical-section",
   "dep:embassy-embedded-hal",

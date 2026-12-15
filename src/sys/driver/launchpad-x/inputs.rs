@@ -4,6 +4,8 @@
 
 use stm32_metapac as pac;
 
+use crate::sys::settings;
+
 // ----------------------------
 // Hardware Definitions
 // ----------------------------
@@ -27,10 +29,7 @@ const LP_GRID_QUEUE_LEN: usize = 64;
 // DSP, Calibration & Sensitivity Tuning Thresholds
 // ----------------------------
 
-/// Minimum pressure required to trigger a Note On.
-///
-/// Resting fingers or light touches below this value are ignored.
-const LP_PRESS_START_NORM: u16 = 300;
+const LP_PRESS_THRESHOLDS: [u16; settings::PAD_TRIGGER_LEVELS as usize] = [300, 952, 1604, 2257];
 
 /// Pressure threshold to trigger a Note Off.
 ///
@@ -78,6 +77,7 @@ const LP_BASELINE_GUARD: u16 = 96;
 // Coefficients used to map raw 12-bit ADC readings (0..4095) into 7-bit MIDI velocity (1..127)
 // using a logarithmic/curved response matching human finger dynamics.
 const LP_AFTER_FLOOR_16: u32 = 0x2222;
+const LP_VELOCITY_FLOOR_NORM: u16 = 300;
 const LP_VELOCITY_GAIN_NUM: u32 = 140;
 
 const PAD_SCAN_MAP: [u8; LP_LED_COUNT] = [
@@ -326,13 +326,19 @@ impl Inputs {
     }
 
     fn service_pressure_foreground(&mut self) {
+        let press_threshold =
+            settings::with(|s| LP_PRESS_THRESHOLDS[s.pad_trigger_level as usize]);
         while self.pressure_dirty_mask != 0 {
             let bank = self.pressure_dirty_mask.trailing_zeros() as usize;
             self.pressure_dirty_mask &= !(1 << bank);
 
             let base_sensor = bank * LP_ADC_CHANNELS;
             for ch in 0..LP_ADC_CHANNELS {
-                self.update_grid_sensor(base_sensor + ch, self.pressure_raw[bank][ch]);
+                self.update_grid_sensor(
+                    base_sensor + ch,
+                    self.pressure_raw[bank][ch],
+                    press_threshold,
+                );
             }
         }
     }
@@ -380,7 +386,7 @@ impl Inputs {
         self.side_stable = new_stable;
     }
 
-    fn update_grid_sensor(&mut self, sensor: usize, raw: u16) {
+    fn update_grid_sensor(&mut self, sensor: usize, raw: u16, press_threshold: u16) {
         if sensor >= LP_GRID_SENSOR_COUNT {
             return;
         }
@@ -431,7 +437,9 @@ impl Inputs {
         let pressure = norm_to_aftertouch(norm);
 
         if !self.grid_pressed[sensor] {
-            if delta >= LP_PRESS_START_NORM {
+            // The stock threshold is absolute. Stay above CoreFW's relative
+            // release floor as well when the idle baseline has drifted.
+            if norm >= press_threshold && delta > LP_PRESS_RELEASE_NORM {
                 self.grid_on_count[sensor] = self.grid_on_count[sensor].saturating_add(1);
                 if self.grid_on_count[sensor] >= LP_PRESS_ON_COUNT {
                     self.grid_pressed[sensor] = true;
@@ -559,11 +567,11 @@ fn usat7(val: u32) -> u8 {
 
 #[inline(always)]
 fn norm_to_velocity(norm: u16) -> u8 {
-    if norm <= LP_PRESS_START_NORM {
+    if norm <= LP_VELOCITY_FLOOR_NORM {
         return 1;
     }
 
-    let value = (((norm - LP_PRESS_START_NORM) as u32) * LP_VELOCITY_GAIN_NUM) / 0x0ed4;
+    let value = (((norm - LP_VELOCITY_FLOOR_NORM) as u32) * LP_VELOCITY_GAIN_NUM) / 0x0ed4;
     usat7(value).max(1)
 }
 
