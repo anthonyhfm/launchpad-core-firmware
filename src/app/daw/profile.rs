@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Anthony Hofmeister
 
-use crate::utils::device::Model;
+use crate::utils::device::{Model, is_grid};
+use crate::utils::layout::xy_to_dr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -58,5 +59,27 @@ pub fn page_button(model: Model, index: u8) -> Option<Page> {
         (Model::MiniMk3, 97) => Some(Keys),
         (Model::MiniMk3, 98) => Some(User),
         _ => None,
+    }
+}
+
+// Default User channels and note assignments from the two legacy Live scripts.
+pub(super) fn legacy_surface_message(model: Model, layout: u8, index: u8) -> (u8, u8) {
+    let standard = (
+        if model.is_cc(index) { 0xb0 } else { 0x90 },
+        model.wire_index(index),
+    );
+    match (model, layout) {
+        (Model::Mk2, 1) if !model.is_cc(index) => (0x95, xy_to_dr(index)),
+        (Model::Mk2, 1) => (0xb5, standard.1),
+        (Model::Mk2, 2) => (standard.0 | 13, standard.1),
+        (Model::Pro, 1) if is_grid(index) => (0x90, xy_to_dr(index)),
+        // Launchpad Pro User Guide, Note Mode: lower-left C1, five semitones per row.
+        (Model::Pro, 2) if is_grid(index) => {
+            let note = 36 + (index / 10 - 1) * 5 + (index % 10 - 1);
+            (0x93, note)
+        }
+        (Model::Pro, 3) if index < 91 => (0x95, xy_to_dr(index)),
+        (Model::Pro, 3) if index <= 94 => (0xb5, index),
+        _ => standard,
     }
 }

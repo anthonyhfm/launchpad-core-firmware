@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Anthony Hofmeister
 
 use super::profile;
+use crate::sys::midi::MidiPort;
 use crate::utils::device::Model;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +12,10 @@ pub enum Command<'a> {
     Query(u8),
     Layout(u8, u8),
     Live(bool),
+    LegacyChallenge([u8; 4]),
+    LegacyQuit,
+    ProLiveMode(bool),
+    LegacyLiveLayout(u8),
     Faders(u8, bool, &'a [u8]),
     LegacyFaders(&'a [u8]),
     Clear(bool, bool),
@@ -21,6 +26,15 @@ pub enum Command<'a> {
 }
 
 pub fn decode(model: Model, data: &[u8]) -> Option<Command<'_>> {
+    decode_for_port(model, data, MidiPort::Midi, false)
+}
+
+pub(super) fn decode_for_port(
+    model: Model,
+    data: &[u8],
+    port: MidiPort,
+    legacy_live: bool,
+) -> Option<Command<'_>> {
     if data.len() < 8
         || data[..5] != [0xf0, 0, 0x20, 0x29, 2]
         || Some(data[5]) != model.product()
@@ -77,7 +91,22 @@ pub fn decode(model: Model, data: &[u8]) -> Option<Command<'_>> {
             _ => None,
         }
     } else {
+        let daw_port = port == MidiPort::Daw;
         match (model, cmd, p) {
+            // Ableton Live's Launchpad_MK2 and Launchpad_Pro Remote Scripts.
+            (Model::Mk2 | Model::Pro, 0x40, &[a, b, c, d]) if daw_port => {
+                Some(Command::LegacyChallenge([a, b, c, d]))
+            }
+            (Model::Mk2 | Model::Pro, 0x40, []) if daw_port => Some(Command::LegacyQuit),
+            // Launchpad Pro Programmer's Reference Guide v1.01, pp. 26–27.
+            (Model::Pro, 0x21, [mode @ (0 | 1)]) if daw_port => {
+                Some(Command::ProLiveMode(*mode == 0))
+            }
+            (Model::Mk2, 0x22, [layout @ 0..=7]) | (Model::Pro, 0x22, [layout @ 0..=0x0d])
+                if daw_port && legacy_live =>
+            {
+                Some(Command::LegacyLiveLayout(*layout))
+            }
             (Model::Pro, 0x22, [3]) | (Model::Mk2, 0x22, [1]) => Some(Command::Performance),
             (Model::Pro, 0x22, [0]) => Some(Command::Layout(0, 0)),
             (Model::Mk2, 0x22, [layout @ (0 | 4 | 5)]) => Some(Command::Layout(*layout, 0)),
@@ -129,6 +158,27 @@ pub fn decode(model: Model, data: &[u8]) -> Option<Command<'_>> {
             _ => None,
         }
     }
+}
+
+// The two legacy Live scripts use Application.encrypt_challenge2. Its response
+// is a 32-step polynomial calculation over a little-endian challenge word.
+pub(super) fn legacy_challenge_reply(bytes: [u8; 4]) -> [u8; 2] {
+    let mut challenge = u32::from_le_bytes(bytes);
+    let mut polynomial = 0xe397u16;
+    let mut response = 0u16;
+    for _ in 0..32 {
+        if challenge & 0x8000_0000 != 0 {
+            response ^= polynomial;
+        }
+        let feedback = polynomial & 0x8000 != 0;
+        polynomial <<= 1;
+        challenge <<= 1;
+        if feedback {
+            polynomial ^= 0x1b;
+            challenge ^= 0x36;
+        }
+    }
+    (response & 0x7f7f).to_le_bytes()
 }
 
 fn faders_valid(entries: &[u8]) -> bool {

@@ -57,6 +57,8 @@ impl Light {
 
 pub struct DawApp {
     enabled: bool,
+    legacy_live: bool,
+    legacy_return_app: Option<AppId>,
     visible: bool,
     model: Model,
     page: Page,
@@ -78,6 +80,8 @@ impl DawApp {
     pub const fn new() -> Self {
         Self {
             enabled: false,
+            legacy_live: false,
+            legacy_return_app: None,
             visible: false,
             model: Model::current(),
             page: profile::standalone_page(Model::current()),
@@ -112,15 +116,19 @@ impl DawApp {
         }
     }
 
+    fn surface_message(&self, index: u8) -> (u8, u8) {
+        if self.legacy_live {
+            return profile::legacy_surface_message(self.model, self.layout, index);
+        }
+        (
+            if self.model.is_cc(index) { 0xb0 } else { 0x90 },
+            self.model.wire_index(index),
+        )
+    }
+
     fn send(&self, index: u8, value: u8) {
-        driver::send_midi(
-            MidiPort::Daw,
-            &[
-                if self.model.is_cc(index) { 0xb0 } else { 0x90 },
-                self.model.wire_index(index),
-                value,
-            ],
-        );
+        let (status, address) = self.surface_message(index);
+        driver::send_midi(MidiPort::Daw, &[status, address, value]);
     }
 
     fn release_all(&mut self) {
@@ -213,14 +221,24 @@ impl DawApp {
         }
     }
 
-    pub fn receive_sysex_for_app(&mut self, data: &[u8], current: AppId) -> (bool, Option<AppId>) {
+    pub fn receive_sysex_for_app(
+        &mut self,
+        port: MidiPort,
+        data: &[u8],
+        current: AppId,
+    ) -> (bool, Option<AppId>) {
+        let Some(command) = protocol::decode_for_port(self.model, data, port, self.legacy_live)
+        else {
+            return (false, None);
+        };
+
         if current == AppId::Programmer {
-            match protocol::decode(self.model, data) {
-                Some(Command::Query(0x0e)) => {
+            match command {
+                Command::Query(0x0e) => {
                     self.reply(0x0e, &[1]);
                     return (true, None);
                 }
-                Some(Command::Query(0)) => {
+                Command::Query(0) => {
                     if self.model == Model::ProMk3 {
                         self.reply(0, &[0x11, 0, 0]);
                     } else {
@@ -231,14 +249,6 @@ impl DawApp {
                 _ => {}
             }
         }
-
-        self.receive_sysex(data)
-    }
-
-    fn receive_sysex(&mut self, data: &[u8]) -> (bool, Option<AppId>) {
-        let Some(command) = protocol::decode(self.model, data) else {
-            return (false, None);
-        };
 
         let mut switch = None;
 
@@ -270,6 +280,57 @@ impl DawApp {
                     self.select_page(profile::standalone_page(self.model));
                     switch = Some(AppId::Daw);
                 }
+            }
+            Command::LegacyChallenge(challenge) => {
+                self.reply(0x40, &protocol::legacy_challenge_reply(challenge));
+                if self.model == Model::Mk2 {
+                    self.legacy_live = true;
+                }
+                return (true, None);
+            }
+            Command::ProLiveMode(true) => {
+                if !self.legacy_live {
+                    self.select_page(Page::Session);
+                    self.legacy_live = true;
+                    self.reply(0x2d, &[0]);
+                }
+                self.enter_legacy_live(current);
+                switch = Some(AppId::Daw);
+            }
+            Command::LegacyQuit | Command::ProLiveMode(false) => {
+                switch = self.legacy_return_app.take();
+                if switch.is_some() {
+                    self.reset();
+                    if !matches!(
+                        current,
+                        AppId::Daw | AppId::Boot | AppId::Setup | AppId::PaletteEditor
+                    ) {
+                        switch = None;
+                    }
+                    self.enabled = switch == Some(AppId::Daw);
+                } else if matches!(command, Command::ProLiveMode(false)) && current == AppId::Daw {
+                    self.reset();
+                    switch = Some(AppId::Performance);
+                }
+                if self.model == Model::Pro && self.legacy_live {
+                    self.reply(0x2d, &[1]);
+                }
+                self.legacy_live = false;
+            }
+            Command::LegacyLiveLayout(layout) => {
+                self.enter_legacy_live(current);
+                let faders = match self.model {
+                    Model::Mk2 => (4..=7).contains(&layout),
+                    Model::Pro => matches!(layout, 5 | 0x0a..=0x0c),
+                    _ => false,
+                };
+                if self.model == Model::Pro && faders {
+                    for fader in &mut self.banks[0].faders {
+                        fader.colour = 0;
+                    }
+                }
+                self.change_view(Page::Session, layout, 0, faders.then_some(0));
+                switch = Some(AppId::Daw);
             }
             Command::Layout(layout, subpage) => {
                 if (self.model == Model::ProMk3 && layout == 0x11)
@@ -396,12 +457,16 @@ impl DawApp {
         (true, switch)
     }
 
+    fn enter_legacy_live(&mut self, current: AppId) {
+        self.legacy_return_app.get_or_insert(match current {
+            AppId::Programmer | AppId::Daw => current,
+            _ => AppId::Performance,
+        });
+        self.enabled = true;
+    }
+
     fn legacy_index(&self, index: u8) -> Option<u8> {
-        let index = if self.model == Model::Mk2 && (104..=111).contains(&index) {
-            index - 13
-        } else {
-            index
-        };
+        let index = self.model.legacy_top_cc_index(index).unwrap_or(index);
         self.model.valid_index(index).then_some(index)
     }
 
@@ -497,6 +562,9 @@ impl DawApp {
         }
         let channel = event.status & 15;
         let kind = event.status & 0xf0;
+        if !matches!(kind, 0x80 | 0x90 | 0xb0) {
+            return;
+        }
         if kind == 0xb0
             && ((profile::modern(self.model) && matches!(channel, 4 | 5))
                 || (!profile::modern(self.model)
@@ -525,15 +593,56 @@ impl DawApp {
             self.render_faders();
             return;
         }
-        if channel > 2 || !matches!(kind, 0x80 | 0x90 | 0xb0) {
+        let colour = if kind == 0x80 { 0 } else { event.data2 };
+        if self.legacy_live
+            && matches!(
+                (self.model, self.layout),
+                (Model::Mk2, 1 | 2) | (Model::Pro, 1..=3)
+            )
+        {
+            self.receive_legacy_lights(channel, kind == 0xb0, event.data1, colour);
+            return;
+        }
+        if channel > 2 {
             return;
         }
         let Some(index) = self.model.physical_index(event.data1, kind == 0xb0) else {
             return;
         };
-        self.session_framebuffer[index as usize]
-            .palette(channel, if kind == 0x80 { 0 } else { event.data2 });
+        self.session_framebuffer[index as usize].palette(channel, colour);
         self.render_index(index);
+    }
+
+    fn receive_legacy_lights(&mut self, channel: u8, cc: bool, address: u8, colour: u8) {
+        if channel == 5
+            && cc
+            && matches!((self.model, self.layout), (Model::Mk2, 1) | (Model::Pro, 3))
+            && let Some(index) = self.model.legacy_top_cc_index(address)
+        {
+            self.session_framebuffer[index as usize].palette(0, colour);
+            self.render_index(index);
+            return;
+        }
+
+        let kind = if cc { 0xb0 } else { 0x90 };
+        for index in (1..=99).filter(|&index| self.model.valid_index(index)) {
+            let (status, wire) = self.surface_message(index);
+            if status & 0xf0 != kind || wire != address {
+                continue;
+            }
+            let base_channel = status & 15;
+            let effect = if channel == base_channel
+                || (self.model == Model::Pro && self.layout == 1 && channel == 9 && is_grid(index))
+            {
+                0
+            } else if channel <= 2 && base_channel != 3 {
+                channel
+            } else {
+                continue;
+            };
+            self.session_framebuffer[index as usize].palette(effect, colour);
+            self.render_index(index);
+        }
     }
 
     fn render_index(&self, index: u8) {
@@ -659,6 +768,10 @@ impl App for DawApp {
             return;
         }
 
+        if self.legacy_live && self.model == Model::Pro && self.layout == 4 && is_grid(index) {
+            return;
+        }
+
         if self.page != Page::Session && !(self.model == Model::X && index == 98) {
             return;
         }
@@ -723,9 +836,11 @@ impl App for DawApp {
         {
             return;
         }
+        let (status, note) = self.surface_message(event.index);
+        let channel = status & 15;
         match settings::with(|s| s.aftertouch_mode) {
-            1 => driver::send_midi(MidiPort::Daw, &[0xa0, event.index, event.value.min(127)]),
-            2 => driver::send_midi(MidiPort::Daw, &[0xd0, event.value.min(127)]),
+            1 => driver::send_midi(MidiPort::Daw, &[0xa0 | channel, note, event.value.min(127)]),
+            2 => driver::send_midi(MidiPort::Daw, &[0xd0 | channel, event.value.min(127)]),
             _ => {}
         }
     }

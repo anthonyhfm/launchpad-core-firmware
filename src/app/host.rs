@@ -176,7 +176,7 @@ impl AppHost {
             {
                 return;
             }
-            let (_, requested) = self.daw.receive_sysex_for_app(data, self.current);
+            let (_, requested) = self.daw.receive_sysex_for_app(port, data, self.current);
             if let Some(app) = requested {
                 self.request_host_switch(app);
             }
@@ -184,7 +184,7 @@ impl AppHost {
         }
 
         if port == MidiPort::Midi && modes::is_selection(self.daw.model(), data) {
-            let (_, requested) = self.daw.receive_sysex_for_app(data, self.current);
+            let (_, requested) = self.daw.receive_sysex_for_app(port, data, self.current);
             if let Some(app) = requested {
                 self.request_host_switch(app);
             }

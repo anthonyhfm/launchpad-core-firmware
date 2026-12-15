@@ -104,25 +104,25 @@ impl App for PerformanceApp {
                     }
                 }
             }
-            _ => {
-                if event.status == 0xb0 {
-                    #[cfg(any(
-                        feature = "launchpad-x",
-                        feature = "launchpad-mini-mk3",
-                        feature = "launchpad-pro-mk3"
-                    ))]
-                    if (90..=99).contains(&event.data1) {
-                        led::set_palette(event.data1, event.data2);
-                    }
-
-                    #[cfg(not(any(
-                        feature = "launchpad-x",
-                        feature = "launchpad-mini-mk3",
-                        feature = "launchpad-pro-mk3"
-                    )))]
+            0xb0 if event.status == 0xb0 => {
+                #[cfg(any(
+                    feature = "launchpad-x",
+                    feature = "launchpad-mini-mk3",
+                    feature = "launchpad-pro-mk3"
+                ))]
+                if (90..=99).contains(&event.data1) {
                     led::set_palette(event.data1, event.data2);
                 }
+
+                #[cfg(not(any(
+                    feature = "launchpad-x",
+                    feature = "launchpad-mini-mk3",
+                    feature = "launchpad-pro-mk3"
+                )))]
+                led::set_palette(event.data1, event.data2);
             }
+            0xb0 if event.status == 0xb5 => led::set_legacy_user_top_cc(event.data1, event.data2),
+            _ => {}
         }
     }
 

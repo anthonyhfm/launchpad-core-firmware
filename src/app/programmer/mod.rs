@@ -59,6 +59,7 @@ impl App for ProgrammerApp {
                     led::set_palette(event.data1, event.data2);
                 }
             }
+            0xb5 => led::set_legacy_user_top_cc(event.data1, event.data2),
             _ => {}
         }
     }

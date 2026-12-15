@@ -88,9 +88,18 @@ impl Model {
         }
     }
 
+    // Top-row controller numbers from the MK2 and original Pro programmer guides.
+    pub fn legacy_top_cc_index(self, wire: u8) -> Option<u8> {
+        match self {
+            Self::Mk2 if (104..=111).contains(&wire) => Some(wire - 13),
+            Self::Pro if (91..=98).contains(&wire) => Some(wire),
+            _ => None,
+        }
+    }
+
     pub fn physical_index(self, wire: u8, cc: bool) -> Option<u8> {
-        let index = if self == Self::Mk2 && cc && (104..=111).contains(&wire) {
-            wire - 13
+        let index = if self == Self::Mk2 && cc {
+            self.legacy_top_cc_index(wire).unwrap_or(wire)
         } else {
             wire
         };

@@ -5,6 +5,7 @@ use crate::driver;
 use crate::sys::rotation;
 #[cfg(feature = "rgb-color")]
 use crate::sys::settings;
+use crate::utils::device::Model;
 #[cfg(feature = "rgb-color")]
 use crate::utils::palette::{PALETTE_MAT1JACZYYY, PALETTE_MXOS, PALETTE_NOVATION};
 
@@ -155,6 +156,12 @@ pub fn set_rgb_raw(index: u8, r: u8, g: u8, b: u8) {
 
 pub fn set_palette(index: u8, velocity: u8) {
     set_palette_raw(rotation::to_raw(index), velocity);
+}
+
+pub(crate) fn set_legacy_user_top_cc(controller: u8, colour: u8) {
+    if let Some(index) = Model::current().legacy_top_cc_index(controller) {
+        set_palette(index, colour);
+    }
 }
 
 #[inline(never)]

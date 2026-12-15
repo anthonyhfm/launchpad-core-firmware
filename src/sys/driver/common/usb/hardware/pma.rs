@@ -89,13 +89,20 @@ pub fn init(cfg: &'static UsbDeviceConfig) {
     control().init(cfg);
 
     pac::RCC.cfgr().modify(|w| {
-        w.set_usbpre(pac::rcc::vals::Usbpre::DIV1_5);
+        w.set_usbpre(if cfg!(feature = "launchpad-mk2") {
+            pac::rcc::vals::Usbpre::DIV1
+        } else {
+            pac::rcc::vals::Usbpre::DIV1_5
+        });
     });
+
     pac::RCC.apb1enr().modify(|w| w.set_usben(true));
     pac::RCC.apb1rstr().modify(|w| w.set_usbrst(true));
+
     for _ in 0..16 {
         cortex_m::asm::nop();
     }
+
     pac::RCC.apb1rstr().modify(|w| w.set_usbrst(false));
 
     unsafe {
