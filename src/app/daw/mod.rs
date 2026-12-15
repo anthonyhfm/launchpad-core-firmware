@@ -14,7 +14,9 @@ use fader::Bank;
 use profile::Page;
 use protocol::Command;
 
-const BANKS: usize = profile::banks(Model::current());
+// Each binary targets one model, so the compiler can drop the other DAW paths.
+const MODEL: Model = Model::current();
+const BANKS: usize = profile::banks(MODEL);
 
 #[derive(Clone, Copy)]
 struct Light {
@@ -60,7 +62,6 @@ pub struct DawApp {
     legacy_live: bool,
     legacy_return_app: Option<AppId>,
     visible: bool,
-    model: Model,
     page: Page,
     layout: u8,
     subpage: u8,
@@ -74,7 +75,7 @@ pub struct DawApp {
 
 impl DawApp {
     pub(crate) fn model(&self) -> Model {
-        self.model
+        MODEL
     }
 
     pub const fn new() -> Self {
@@ -83,9 +84,8 @@ impl DawApp {
             legacy_live: false,
             legacy_return_app: None,
             visible: false,
-            model: Model::current(),
-            page: profile::standalone_page(Model::current()),
-            layout: profile::standalone_layout(Model::current()),
+            page: profile::standalone_page(MODEL),
+            layout: profile::standalone_layout(MODEL),
             subpage: 0,
             bank: None,
             banks: [Bank::new(); BANKS],
@@ -100,8 +100,8 @@ impl DawApp {
         self.release_all();
         self.stop();
         self.enabled = false;
-        self.page = profile::standalone_page(self.model);
-        self.layout = profile::standalone_layout(self.model);
+        self.page = profile::standalone_page(MODEL);
+        self.layout = profile::standalone_layout(MODEL);
         self.subpage = 0;
         self.bank = None;
         self.session_framebuffer = [Light::OFF; 128];
@@ -118,11 +118,11 @@ impl DawApp {
 
     fn surface_message(&self, index: u8) -> (u8, u8) {
         if self.legacy_live {
-            return profile::legacy_surface_message(self.model, self.layout, index);
+            return profile::legacy_surface_message(MODEL, self.layout, index);
         }
         (
-            if self.model.is_cc(index) { 0xb0 } else { 0x90 },
-            self.model.wire_index(index),
+            if MODEL.is_cc(index) { 0xb0 } else { 0x90 },
+            MODEL.wire_index(index),
         )
     }
 
@@ -147,8 +147,8 @@ impl DawApp {
 
         for index in 0..128 {
             if self.held[index]
-                && profile::page_button(self.model, index as u8).is_none()
-                && !(self.model == Model::X && index == 98)
+                && profile::page_button(MODEL, index as u8).is_none()
+                && !(MODEL == Model::X && index == 98)
             {
                 self.send(index as u8, 0);
                 self.held[index] = false;
@@ -161,7 +161,7 @@ impl DawApp {
         self.subpage = subpage;
         self.bank = bank;
 
-        if self.model == Model::ProMk3 {
+        if MODEL == Model::ProMk3 {
             self.reply(0, &[layout, subpage, 0]);
         }
 
@@ -169,7 +169,7 @@ impl DawApp {
     }
 
     fn select_page(&mut self, page: Page) {
-        let layout = match (self.model, page) {
+        let layout = match (MODEL, page) {
             (_, Page::Session) => 0,
             (Model::ProMk3, Page::Note) => 4,
             (Model::ProMk3, Page::Chord) => 2,
@@ -186,7 +186,7 @@ impl DawApp {
     }
 
     fn reply(&self, command: u8, payload: &[u8]) {
-        let Some(product) = self.model.product() else {
+        let Some(product) = MODEL.product() else {
             return;
         };
         let mut response = [0u8; 48];
@@ -198,7 +198,7 @@ impl DawApp {
 
     fn query(&self, command: u8) {
         match command {
-            0 if self.model == Model::ProMk3 => self.reply(0, &[self.layout, self.subpage, 0]),
+            0 if MODEL == Model::ProMk3 => self.reply(0, &[self.layout, self.subpage, 0]),
             0 => self.reply(0, &[self.layout]),
             0x10 => self.reply(command, &[self.enabled as u8]),
             0x0e => self.reply(command, &[0]),
@@ -227,8 +227,7 @@ impl DawApp {
         data: &[u8],
         current: AppId,
     ) -> (bool, Option<AppId>) {
-        let Some(command) = protocol::decode_for_port(self.model, data, port, self.legacy_live)
-        else {
+        let Some(command) = protocol::decode_for_port(MODEL, data, port, self.legacy_live) else {
             return (false, None);
         };
 
@@ -239,7 +238,7 @@ impl DawApp {
                     return (true, None);
                 }
                 Command::Query(0) => {
-                    if self.model == Model::ProMk3 {
+                    if MODEL == Model::ProMk3 {
                         self.reply(0, &[0x11, 0, 0]);
                     } else {
                         self.reply(0, &[0x7f]);
@@ -277,13 +276,13 @@ impl DawApp {
                     self.select_page(Page::Session);
                     switch = Some(AppId::Daw);
                 } else {
-                    self.select_page(profile::standalone_page(self.model));
+                    self.select_page(profile::standalone_page(MODEL));
                     switch = Some(AppId::Daw);
                 }
             }
             Command::LegacyChallenge(challenge) => {
                 self.reply(0x40, &protocol::legacy_challenge_reply(challenge));
-                if self.model == Model::Mk2 {
+                if MODEL == Model::Mk2 {
                     self.legacy_live = true;
                 }
                 return (true, None);
@@ -312,19 +311,19 @@ impl DawApp {
                     self.reset();
                     switch = Some(AppId::Performance);
                 }
-                if self.model == Model::Pro && self.legacy_live {
+                if MODEL == Model::Pro && self.legacy_live {
                     self.reply(0x2d, &[1]);
                 }
                 self.legacy_live = false;
             }
             Command::LegacyLiveLayout(layout) => {
                 self.enter_legacy_live(current);
-                let faders = match self.model {
+                let faders = match MODEL {
                     Model::Mk2 => (4..=7).contains(&layout),
                     Model::Pro => matches!(layout, 5 | 0x0a..=0x0c),
                     _ => false,
                 };
-                if self.model == Model::Pro && faders {
+                if MODEL == Model::Pro && faders {
                     for fader in &mut self.banks[0].faders {
                         fader.colour = 0;
                     }
@@ -333,25 +332,25 @@ impl DawApp {
                 switch = Some(AppId::Daw);
             }
             Command::Layout(layout, subpage) => {
-                if (self.model == Model::ProMk3 && layout == 0x11)
-                    || (profile::modern(self.model) && layout == 0x7f)
-                    || (self.model == Model::Pro && layout == 3)
+                if (MODEL == Model::ProMk3 && layout == 0x11)
+                    || (profile::modern(MODEL) && layout == 0x7f)
+                    || (MODEL == Model::Pro && layout == 3)
                 {
                     self.release_all();
                     self.stop();
                     switch = Some(AppId::Programmer);
-                } else if profile::modern(self.model)
+                } else if profile::modern(MODEL)
                     && !self.enabled
                     && (layout == 0
-                        || (self.model == Model::ProMk3 && layout == 1)
-                        || (self.model != Model::ProMk3 && layout == 0x0d))
+                        || (MODEL == Model::ProMk3 && layout == 1)
+                        || (MODEL != Model::ProMk3 && layout == 0x0d))
                 {
                     return (true, None);
                 } else {
-                    if !profile::modern(self.model) {
+                    if !profile::modern(MODEL) {
                         self.enabled = true;
                     }
-                    let (page, bank) = match (self.model, layout) {
+                    let (page, bank) = match (MODEL, layout) {
                         (Model::ProMk3, 1) => (Page::Session, Some(subpage)),
                         (Model::X | Model::MiniMk3, 0x0d) => (Page::Session, Some(0)),
                         (Model::Mk2, 4 | 5) | (Model::Pro, 2) => (Page::Session, Some(0)),
@@ -366,7 +365,7 @@ impl DawApp {
                         (Model::MiniMk3, 6) => (Page::User, None),
                         _ => (Page::Custom, None),
                     };
-                    if self.model == Model::Pro && layout == 2 {
+                    if MODEL == Model::Pro && layout == 2 {
                         if let Some(b) = self.banks.first_mut() {
                             for f in &mut b.faders {
                                 f.colour = 0;
@@ -394,7 +393,7 @@ impl DawApp {
             }
             Command::LegacyFaders(entries) => {
                 if self.bank.is_none()
-                    || self.model == Model::Mk2
+                    || MODEL == Model::Mk2
                         && entries
                             .chunks_exact(4)
                             .any(|e| (e[1] != 0) != (self.layout == 5))
@@ -417,7 +416,7 @@ impl DawApp {
             Command::SessionColours(a, b) => self.session_colours = [a, b],
             Command::Clear(notes, cc) => {
                 for i in 0..128 {
-                    if if self.model.is_cc(i as u8) { cc } else { notes } {
+                    if if MODEL.is_cc(i as u8) { cc } else { notes } {
                         self.session_framebuffer[i] = Light::OFF;
                     }
                 }
@@ -429,7 +428,7 @@ impl DawApp {
                         1 => 4,
                         _ => 5,
                     };
-                    if self.model.valid_index(p[1]) {
+                    if MODEL.valid_index(p[1]) {
                         let light = &mut self.session_framebuffer[p[1] as usize];
                         match p[0] {
                             0 => light.palette(0, p[2]),
@@ -466,8 +465,8 @@ impl DawApp {
     }
 
     fn legacy_index(&self, index: u8) -> Option<u8> {
-        let index = self.model.legacy_top_cc_index(index).unwrap_or(index);
-        self.model.valid_index(index).then_some(index)
+        let index = MODEL.legacy_top_cc_index(index).unwrap_or(index);
+        MODEL.valid_index(index).then_some(index)
     }
 
     fn legacy_lights(&mut self, cmd: u8, p: &[u8]) {
@@ -501,7 +500,7 @@ impl DawApp {
             0x0f => {
                 let width = if p[0] == 1 {
                     8
-                } else if self.model == Model::Mk2 {
+                } else if MODEL == Model::Mk2 {
                     9
                 } else {
                     10
@@ -510,7 +509,7 @@ impl DawApp {
                     let (row, col) = ((n / width) as u8, (n % width) as u8);
                     let index = if p[0] == 1 {
                         (row + 1) * 10 + col + 1
-                    } else if self.model == Model::Mk2 {
+                    } else if MODEL == Model::Mk2 {
                         if row < 8 {
                             (row + 1) * 10 + col + 1
                         } else if col < 8 {
@@ -521,7 +520,7 @@ impl DawApp {
                     } else {
                         row * 10 + col
                     };
-                    if index != 99 && self.model.valid_index(index) {
+                    if index != 99 && MODEL.valid_index(index) {
                         self.session_framebuffer[index as usize] = Light {
                             base: [rgb[0], rgb[1], rgb[2]],
                             ..Light::OFF
@@ -536,7 +535,7 @@ impl DawApp {
                     } else {
                         (p[0], n as u8)
                     };
-                    let index = if self.model == Model::Mk2 {
+                    let index = if MODEL == Model::Mk2 {
                         if row < 8 && col <= 8 {
                             (row + 1) * 10 + col + 1
                         } else if row == 8 && col < 8 {
@@ -547,7 +546,7 @@ impl DawApp {
                     } else {
                         row * 10 + col
                     };
-                    if self.model.valid_index(index) {
+                    if MODEL.valid_index(index) {
                         self.session_framebuffer[index as usize].palette(0, *colour);
                     }
                 }
@@ -566,8 +565,8 @@ impl DawApp {
             return;
         }
         if kind == 0xb0
-            && ((profile::modern(self.model) && matches!(channel, 4 | 5))
-                || (!profile::modern(self.model)
+            && ((profile::modern(MODEL) && matches!(channel, 4 | 5))
+                || (!profile::modern(MODEL)
                     && self.bank.is_some()
                     && channel == 0
                     && (21..=28).contains(&event.data1)))
@@ -583,7 +582,7 @@ impl DawApp {
                             if f.colour == 0 {
                                 f.stop();
                             }
-                        } else if self.model != Model::Pro || !f.moving() {
+                        } else if MODEL != Model::Pro || !f.moving() {
                             f.stop();
                             f.value = event.data2;
                         }
@@ -596,7 +595,7 @@ impl DawApp {
         let colour = if kind == 0x80 { 0 } else { event.data2 };
         if self.legacy_live
             && matches!(
-                (self.model, self.layout),
+                (MODEL, self.layout),
                 (Model::Mk2, 1 | 2) | (Model::Pro, 1..=3)
             )
         {
@@ -606,7 +605,7 @@ impl DawApp {
         if channel > 2 {
             return;
         }
-        let Some(index) = self.model.physical_index(event.data1, kind == 0xb0) else {
+        let Some(index) = MODEL.physical_index(event.data1, kind == 0xb0) else {
             return;
         };
         self.session_framebuffer[index as usize].palette(channel, colour);
@@ -616,8 +615,8 @@ impl DawApp {
     fn receive_legacy_lights(&mut self, channel: u8, cc: bool, address: u8, colour: u8) {
         if channel == 5
             && cc
-            && matches!((self.model, self.layout), (Model::Mk2, 1) | (Model::Pro, 3))
-            && let Some(index) = self.model.legacy_top_cc_index(address)
+            && matches!((MODEL, self.layout), (Model::Mk2, 1) | (Model::Pro, 3))
+            && let Some(index) = MODEL.legacy_top_cc_index(address)
         {
             self.session_framebuffer[index as usize].palette(0, colour);
             self.render_index(index);
@@ -625,14 +624,14 @@ impl DawApp {
         }
 
         let kind = if cc { 0xb0 } else { 0x90 };
-        for index in (1..=99).filter(|&index| self.model.valid_index(index)) {
+        for index in (1..=99).filter(|&index| MODEL.valid_index(index)) {
             let (status, wire) = self.surface_message(index);
             if status & 0xf0 != kind || wire != address {
                 continue;
             }
             let base_channel = status & 15;
             let effect = if channel == base_channel
-                || (self.model == Model::Pro && self.layout == 1 && channel == 9 && is_grid(index))
+                || (MODEL == Model::Pro && self.layout == 1 && channel == 9 && is_grid(index))
             {
                 0
             } else if channel <= 2 && base_channel != 3 {
@@ -646,10 +645,10 @@ impl DawApp {
     }
 
     fn render_index(&self, index: u8) {
-        if !self.visible || !self.model.valid_index(index) {
+        if !self.visible || !MODEL.valid_index(index) {
             return;
         }
-        if let Some(page) = profile::page_button(self.model, index) {
+        if let Some(page) = profile::page_button(MODEL, index) {
             if page == Page::Session && !self.enabled {
                 led::set_raw(index, 0);
             } else if page == Page::Session && self.session_colours[0] != 0 {
@@ -668,11 +667,11 @@ impl DawApp {
                 );
             }
         } else if self.page == Page::Session && !(self.bank.is_some() && is_grid(index))
-            || self.model == Model::X && index == 98
+            || MODEL == Model::X && index == 98
         {
             let l = self.session_framebuffer[index as usize];
             led::daw_raw(
-                self.model.led_index(index),
+                MODEL.led_index(index),
                 l.base,
                 l.flashing.then_some(l.flash),
                 l.pulsing,
@@ -719,7 +718,7 @@ impl DawApp {
 
 impl App for DawApp {
     fn on_enter(&mut self) {
-        if !profile::modern(self.model) {
+        if !profile::modern(MODEL) {
             self.enabled = true;
         }
         self.visible = true;
@@ -734,7 +733,7 @@ impl App for DawApp {
 
     fn on_surface(&mut self, event: SurfaceEvent) {
         let index = event.index;
-        if !self.model.valid_index(index) {
+        if !MODEL.valid_index(index) {
             return;
         }
 
@@ -750,7 +749,7 @@ impl App for DawApp {
             return;
         }
 
-        if let Some(page) = profile::page_button(self.model, index) {
+        if let Some(page) = profile::page_button(MODEL, index) {
             if page == Page::Session && !self.enabled {
                 return;
             }
@@ -768,11 +767,11 @@ impl App for DawApp {
             return;
         }
 
-        if self.legacy_live && self.model == Model::Pro && self.layout == 4 && is_grid(index) {
+        if self.legacy_live && MODEL == Model::Pro && self.layout == 4 && is_grid(index) {
             return;
         }
 
-        if self.page != Page::Session && !(self.model == Model::X && index == 98) {
+        if self.page != Page::Session && !(MODEL == Model::X && index == 98) {
             return;
         }
 
@@ -790,11 +789,7 @@ impl App for DawApp {
                     driver::send_midi(
                         MidiPort::Daw,
                         &[
-                            if profile::modern(self.model) {
-                                0xb4
-                            } else {
-                                0xb0
-                            },
+                            if profile::modern(MODEL) { 0xb4 } else { 0xb0 },
                             f.cc,
                             f.value,
                         ],
@@ -813,14 +808,7 @@ impl App for DawApp {
             }
         });
 
-        self.send(
-            index,
-            if self.model.is_cc(index) {
-                127
-            } else {
-                velocity
-            },
-        );
+        self.send(index, if MODEL.is_cc(index) { 127 } else { velocity });
         self.held[index as usize] = true;
     }
 
@@ -861,11 +849,7 @@ impl App for DawApp {
                 driver::send_midi(
                     MidiPort::Daw,
                     &[
-                        if profile::modern(self.model) {
-                            0xb4
-                        } else {
-                            0xb0
-                        },
+                        if profile::modern(MODEL) { 0xb4 } else { 0xb0 },
                         f.cc,
                         f.value,
                     ],

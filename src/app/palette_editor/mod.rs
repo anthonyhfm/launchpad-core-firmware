@@ -210,6 +210,7 @@ impl App for PaletteEditorApp {
     }
 }
 
+#[inline(never)]
 pub(super) fn hsv_to_rgb(h: u8, s: u8, v: u8) -> u32 {
     if v == 0 {
         return 0;
@@ -238,6 +239,7 @@ pub(super) fn rgb(r: u8, g: u8, b: u8) -> u32 {
     ((r as u32) << 16) | ((g as u32) << 8) | b as u32
 }
 
+#[inline(never)]
 pub(super) fn scale_color(color: u32, factor: u8) -> u32 {
     let factor = factor as u32;
     let r = (((color >> 16) & 0xff) * factor) >> 6;
