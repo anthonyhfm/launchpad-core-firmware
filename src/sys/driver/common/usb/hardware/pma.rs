@@ -328,6 +328,7 @@ fn service_ep(ep: usize) {
     }
 }
 
+#[inline(never)]
 fn process_setup(setup: [u8; 8]) {
     let ctrl = control();
     let Some(cfg) = ctrl.cfg else {
@@ -398,6 +399,7 @@ fn write_ep0_tx(ep: usize, addr: u16, data: &[u8]) {
     }
 }
 
+#[inline(never)]
 fn process_rx_packets(buf: &[u8]) {
     let pma = unsafe { &mut *PMA_STATE.0.get() };
     let q = queues();

@@ -10,28 +10,25 @@ pub mod usb;
 
 use crate::sys::driver::common::storage::Flash;
 
+use crate::app::{AftertouchEvent, AppHost, AppId, SurfaceEvent};
+use crate::sys::driver;
+use crate::sys::settings;
 use embassy_executor::Spawner;
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::rcc::*;
 use embassy_stm32::{Peri, peripherals};
-use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
-use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Ticker};
-use crate::app::{AftertouchEvent, AppHost, AppId, SurfaceEvent};
-use crate::sys::driver;
-use crate::sys::settings;
 use static_cell::StaticCell;
 use stm32_metapac as pac;
 
 const APP_VECTOR_TABLE: u32 = 0x0800_6400;
-type SharedAppHost = Mutex<ThreadModeRawMutex, AppHost>;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     static GRID: StaticCell<grid::Grid> = StaticCell::new();
     static RUNTIME_DRIVER: StaticCell<runtime::RuntimeDriver> = StaticCell::new();
-    static APP_HOST: SharedAppHost = Mutex::new(AppHost::new(AppId::Boot));
+    static APP_HOST: StaticCell<AppHost> = StaticCell::new();
 
     unsafe {
         (*cortex_m::peripheral::SCB::PTR)
@@ -70,11 +67,14 @@ async fn main(_spawner: Spawner) {
     usb::init();
 
     let grid = GRID.init_with(grid::Grid::new);
-    let runtime_driver = RUNTIME_DRIVER.init_with(|| runtime::RuntimeDriver::new(grid, Flash::new()));
+    let runtime_driver =
+        RUNTIME_DRIVER.init_with(|| runtime::RuntimeDriver::new(grid, Flash::new()));
     driver::install(runtime_driver);
     settings::load();
 
-    APP_HOST.lock().await.init();
+    // The main task owns the app host. Interrupts deliver events through queues.
+    let app_host = APP_HOST.init_with(|| AppHost::new(AppId::Boot));
+    app_host.init();
     leds::start_scan(grid as *mut grid::Grid);
     grid.start_adc_scan();
 
@@ -91,42 +91,38 @@ async fn main(_spawner: Spawner) {
             grid.tick_200hz();
         }
 
-        let mut app_host_guard = APP_HOST.lock().await;
-
         // USB RX is serviced by the PMA interrupt.  Keep MIDI ahead of the
         // surface-event drain so a host note-on/note-off pair is not delayed
         // behind a burst of local pad/aftertouch events.
         while let Some(event) = usb::dequeue_midi_event() {
-            app_host_guard.route_midi_event(event);
+            app_host.route_midi_event(event);
         }
 
-        app_host_guard.route_tick_event();
+        app_host.route_tick_event();
 
         while let Some(event) = grid.poll_event() {
             match event {
                 inputs::GridEvent::Press { index, value } => {
-                    app_host_guard.route_surface_event(SurfaceEvent {
+                    app_host.route_surface_event(SurfaceEvent {
                         pressed: true,
                         index,
                         value,
                     });
                 }
                 inputs::GridEvent::Release { index } => {
-                    app_host_guard.route_surface_event(SurfaceEvent {
+                    app_host.route_surface_event(SurfaceEvent {
                         pressed: false,
                         index,
                         value: 0,
                     });
                 }
                 inputs::GridEvent::Aftertouch { index, value } => {
-                    app_host_guard.route_aftertouch_event(AftertouchEvent { index, value });
+                    app_host.route_aftertouch_event(AftertouchEvent { index, value });
                 }
             }
         }
 
-        drain_usb_sysex(&mut app_host_guard);
-
-        drop(app_host_guard);
+        drain_usb_sysex(app_host);
 
         grid.tick_1khz_start();
     }

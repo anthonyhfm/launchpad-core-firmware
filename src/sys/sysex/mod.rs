@@ -4,7 +4,6 @@
 pub mod device_inquiry;
 pub mod fastled;
 pub mod led_control;
-pub mod modes;
 pub mod palette;
 #[cfg(feature = "launchpad-pro-mk3")]
 pub mod roadrunner;
@@ -24,7 +23,9 @@ pub fn execute(app: AppId, port: MidiPort, data: &[u8]) -> bool {
         return true;
     }
 
-    if app == AppId::Performance && (fastled::execute(app, port, data) || led_control::execute(app, port, data)) {
+    if app == AppId::Performance
+        && (fastled::execute(app, port, data) || led_control::execute(app, port, data))
+    {
         return true;
     }
 

@@ -74,10 +74,6 @@ pub struct DawApp {
 }
 
 impl DawApp {
-    pub(crate) fn model(&self) -> Model {
-        MODEL
-    }
-
     pub const fn new() -> Self {
         Self {
             enabled: false,
@@ -230,6 +226,17 @@ impl DawApp {
         let Some(command) = protocol::decode_for_port(MODEL, data, port, self.legacy_live) else {
             return (false, None);
         };
+
+        // USB MIDI accepts mode selection, while DAW configuration and LED
+        // feedback are handled on the DAW port.
+        if port == MidiPort::Midi
+            && !matches!(
+                command,
+                Command::Performance | Command::Layout(..) | Command::Live(_)
+            )
+        {
+            return (false, None);
+        }
 
         if current == AppId::Programmer {
             match command {

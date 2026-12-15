@@ -13,7 +13,7 @@ use crate::sys::midi::MidiPort;
 use crate::sys::rotation;
 #[cfg(not(feature = "no-setup-btn"))]
 use crate::sys::settings;
-use crate::sys::sysex::{self, modes};
+use crate::sys::sysex;
 
 const SETUP_HOLD_TICKS: u16 = 500;
 #[cfg(feature = "no-setup-btn")]
@@ -170,25 +170,21 @@ impl AppHost {
 
     #[inline(never)]
     pub fn receive_sysex(&mut self, port: MidiPort, data: &[u8]) {
-        if port == MidiPort::Daw {
-            if sysex::device_inquiry::execute(self.current, port, data)
-                || sysex::version_inquiry::execute(self.current, port, data)
-            {
-                return;
-            }
-            let (_, requested) = self.daw.receive_sysex_for_app(port, data, self.current);
-            if let Some(app) = requested {
-                self.request_host_switch(app);
-            }
+        if port == MidiPort::Daw
+            && (sysex::device_inquiry::execute(self.current, port, data)
+                || sysex::version_inquiry::execute(self.current, port, data))
+        {
             return;
         }
 
-        if port == MidiPort::Midi && modes::is_selection(self.daw.model(), data) {
-            let (_, requested) = self.daw.receive_sysex_for_app(port, data, self.current);
+        if matches!(port, MidiPort::Daw | MidiPort::Midi) {
+            let (handled, requested) = self.daw.receive_sysex_for_app(port, data, self.current);
             if let Some(app) = requested {
                 self.request_host_switch(app);
             }
-            return;
+            if handled || port == MidiPort::Daw {
+                return;
+            }
         }
 
         sysex::execute(self.current, port, data);
