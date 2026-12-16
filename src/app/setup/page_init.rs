@@ -17,8 +17,14 @@ const PALETTE_RAINBOW_BUTTON: u8 = 25;
 const CUSTOM_PALETTE_START: u8 = 26;
 const SYSTEM_PALETTE_START: u8 = 15;
 
+const TITLE: Text = Text::new(
+    [0b11111101, 0b10100101, 0b10110111, 0b11100101],
+    0b11000111,
+    0xff0000,
+    0xffcccc,
+);
+
 pub struct InitPage {
-    text: Text,
     current_mode: AppId,
     selected_mode: Option<AppId>,
     requested_app_switch: Option<AppId>,
@@ -31,12 +37,6 @@ pub struct InitPage {
 impl InitPage {
     pub const fn new() -> Self {
         Self {
-            text: Text::new(
-                [0b11111101, 0b10100101, 0b10110111, 0b11100101],
-                0b11000111,
-                0xff0000,
-                0xffcccc,
-            ),
             current_mode: AppId::Performance,
             selected_mode: None,
             requested_app_switch: None,
@@ -152,13 +152,31 @@ impl InitPage {
         });
         self.draw_palette_selector();
     }
+
+    pub(super) fn on_tick(&mut self) {
+        #[cfg(feature = "rgb-color")]
+        {
+            if settings::get().palette < 4 {
+                return;
+            }
+
+            self.palette_rainbow_tick = self.palette_rainbow_tick.saturating_add(1);
+            if self.palette_rainbow_tick < 6 {
+                return;
+            }
+
+            self.palette_rainbow_tick = 0;
+            self.palette_rainbow_hue = self.palette_rainbow_hue.wrapping_add(1);
+            led::set(PALETTE_RAINBOW_BUTTON, wheel(self.palette_rainbow_hue));
+        }
+    }
 }
 
 impl Page for InitPage {
     fn on_enter(&mut self) {
         led::set_raw(89, 0x550000);
 
-        self.text.draw();
+        TITLE.draw();
         led::set(57, 0x100000);
         self.draw_mode_selector();
         self.draw_palette_selector();
@@ -191,24 +209,6 @@ impl Page for InitPage {
                 self.requested_app_switch = Some(AppId::PaletteEditor);
             }
             _ => {}
-        }
-    }
-
-    fn on_tick(&mut self) {
-        #[cfg(feature = "rgb-color")]
-        {
-            if settings::get().palette < 4 {
-                return;
-            }
-
-            self.palette_rainbow_tick = self.palette_rainbow_tick.saturating_add(1);
-            if self.palette_rainbow_tick < 6 {
-                return;
-            }
-
-            self.palette_rainbow_tick = 0;
-            self.palette_rainbow_hue = self.palette_rainbow_hue.wrapping_add(1);
-            led::set(PALETTE_RAINBOW_BUTTON, wheel(self.palette_rainbow_hue));
         }
     }
 }

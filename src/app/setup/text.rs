@@ -27,12 +27,12 @@ impl Text {
 
     #[inline(never)]
     pub fn draw(&self) {
-        for (y, &line) in self.line_mask.iter().enumerate() {
+        for (y, mut remaining) in self.line_mask.into_iter().enumerate() {
             let base_pos = 88 - (y as u8 * 10);
-            for x in 0..8u8 {
-                if (line & (1 << x)) == 0 {
-                    continue;
-                }
+            while remaining != 0 {
+                let x = remaining.trailing_zeros() as u8;
+                // Remove the lowest set bit to advance to the next lit pad.
+                remaining &= remaining - 1;
                 let color = if (self.color_mask & (1 << x)) != 0 {
                     self.primary_color
                 } else {

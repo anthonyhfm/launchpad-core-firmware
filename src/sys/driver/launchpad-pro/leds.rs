@@ -52,6 +52,45 @@ const BLUE_MAP: [u16; LP_LED_COUNT] = [
     15, 73, 153, 233, 313, 70, 150, 230, 310, 7, 0, 79, 159, 239, 319, 76, 156, 236, 316, 19,
 ];
 
+// The low nine bits store the first output. The upper bits select the
+// colour offsets. The wiring tables above remain the source of truth.
+const RGB_OFFSETS: [[u16; 3]; 7] = [
+    [1, 0, 2],
+    [1, 2, 0],
+    [0, 1, 2],
+    [3, 0, 4],
+    [1, 0, 7],
+    [6, 0, 7],
+    [0, 0, 0],
+];
+const LED_MAP: [u16; LP_LED_COUNT] = {
+    let mut map = [0; LP_LED_COUNT];
+    let mut i = 0;
+    while i < LP_LED_COUNT {
+        let [red, green, blue] = [RED_MAP[i], GREEN_MAP[i], BLUE_MAP[i]];
+        let mut base = red;
+        if green < base {
+            base = green;
+        }
+        if blue < base {
+            base = blue;
+        }
+        assert!(base < 512);
+        let mut pattern = 0;
+        loop {
+            assert!(pattern < RGB_OFFSETS.len(), "unmapped Pro LED colour offsets");
+            let [r, g, b] = RGB_OFFSETS[pattern];
+            if r == red - base && g == green - base && b == blue - base {
+                break;
+            }
+            pattern += 1;
+        }
+        map[i] = base | ((pattern as u16) << 9);
+        i += 1;
+    }
+    map
+};
+
 const RAW_RED_OFFSET: usize = 0;
 const RAW_GREEN_OFFSET: usize = LP_LED_COUNT;
 const RAW_BLUE_OFFSET: usize = LP_LED_COUNT * 2;
@@ -139,9 +178,12 @@ impl Leds {
         let g = self.scale_intensity(self.raw_rgb[RAW_GREEN_OFFSET + led]);
         let b = self.scale_intensity(self.raw_rgb[RAW_BLUE_OFFSET + led]);
 
-        self.write_status(RED_MAP[led], r);
-        self.write_status(GREEN_MAP[led], g);
-        self.write_status(BLUE_MAP[led], b);
+        let address = LED_MAP[led];
+        let base = address & 0x1ff;
+        let [red, green, blue] = RGB_OFFSETS[(address >> 9) as usize];
+        self.write_status(base + red, r);
+        self.write_status(base + green, g);
+        self.write_status(base + blue, b);
     }
 
     fn rebuild_scaled_payload(&mut self) {
@@ -155,6 +197,7 @@ impl Leds {
         apply_led_brightness(value, self.brightness)
     }
 
+    #[inline(never)]
     fn write_status(&mut self, bit_index: u16, value: u8) {
         let offset = bit_index as usize;
         if offset >= LED_STATUS_BYTES {

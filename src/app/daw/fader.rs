@@ -76,7 +76,7 @@ impl Fader {
         changed
     }
 
-    fn position(&self) -> u16 {
+    pub(super) fn position(&self) -> u16 {
         if !self.moving() {
             return (self.value as u16) << 8;
         }
@@ -91,12 +91,12 @@ impl Fader {
         self.elapsed % 2 == 0 || !self.moving()
     }
 
-    pub fn brightness(&self, step: usize) -> u8 {
+    #[inline(never)]
+    pub fn brightness(&self, position: i32, step: usize) -> u8 {
         if self.colour == 0 {
             return 0;
         }
 
-        let position = self.position() as i32;
         if !self.bipolar {
             let (low, high) = if step == 0 {
                 (0, 1)

@@ -17,25 +17,23 @@ const MODE_BUTTON_CHANNEL: u8 = 33;
 const CURVE_START: u8 = 21;
 const CURVE_END: u8 = 23;
 
-pub struct AftertouchPage {
-    text: Text,
-}
+const TITLE: Text = Text::new(
+    [0b01011111, 0b10110010, 0b11111010, 0b10110010],
+    0b11100111,
+    0x2000ff,
+    0xedddff,
+);
+
+pub struct AftertouchPage;
 
 impl AftertouchPage {
     pub const fn new() -> Self {
-        Self {
-            text: Text::new(
-                [0b01011111, 0b10110010, 0b11111010, 0b10110010],
-                0b11100111,
-                0x2000ff,
-                0xedddff,
-            ),
-        }
+        Self
     }
 
     fn draw(&self) {
         let (at_mode, at_curve) = settings::with(|s| (s.aftertouch_mode, s.aftertouch_curve));
-        
+
         led::set(
             MODE_BUTTON_OFF,
             if at_mode == AT_MODE_OFF {
@@ -44,7 +42,7 @@ impl AftertouchPage {
                 0x400101
             },
         );
-        
+
         led::set(
             MODE_BUTTON_POLY,
             if at_mode == AT_MODE_POLY {
@@ -53,7 +51,7 @@ impl AftertouchPage {
                 0x014001
             },
         );
-        
+
         led::set(
             MODE_BUTTON_CHANNEL,
             if at_mode == AT_MODE_CHANNEL {
@@ -62,7 +60,7 @@ impl AftertouchPage {
                 0x014001
             },
         );
-        
+
         if at_mode != AT_MODE_OFF {
             for i in 0..3u8 {
                 led::set(CURVE_START + i, 0x101010);
@@ -79,7 +77,7 @@ impl AftertouchPage {
 impl Page for AftertouchPage {
     fn on_enter(&mut self) {
         led::set_raw(59, 0x150055);
-        self.text.draw();
+        TITLE.draw();
         self.draw();
     }
 

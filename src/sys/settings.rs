@@ -73,6 +73,8 @@ impl Settings {
         }
     }
 
+    // Share validation across the different settings update call sites.
+    #[inline(never)]
     fn sanitize(&mut self) {
         if self.brightness > 7 {
             self.brightness = 7;

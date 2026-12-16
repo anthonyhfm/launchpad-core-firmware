@@ -12,7 +12,6 @@ use crate::sys::settings;
 const BRIGHTNESS_START: u8 = 31;
 const BRIGHTNESS_END: u8 = 38;
 
-
 #[cfg(not(feature = "launchpad-pro-mk3"))]
 const ROTATION_DEFAULT_BUTTON: u8 = 91;
 #[cfg(not(feature = "launchpad-pro-mk3"))]
@@ -31,20 +30,18 @@ const ROTATION_LEFT_BUTTON: u8 = 91;
 #[cfg(feature = "launchpad-pro-mk3")]
 const ROTATION_RIGHT_BUTTON: u8 = 92;
 
-pub struct LedsPage {
-    text: Text,
-}
+const TITLE: Text = Text::new(
+    [0b10111110, 0b10110101, 0b10100101, 0b11111110],
+    0b11000111,
+    0x2020ff,
+    0xddddff,
+);
+
+pub struct LedsPage;
 
 impl LedsPage {
     pub const fn new() -> Self {
-        Self {
-            text: Text::new(
-                [0b10111110, 0b10110101, 0b10100101, 0b11111110],
-                0b11000111,
-                0x2020ff,
-                0xddddff,
-            ),
-        }
+        Self
     }
 
     fn draw_brightness_selector(&self) {
@@ -105,13 +102,38 @@ impl LedsPage {
             },
         );
     }
+
+    pub(super) fn on_surface_raw(&mut self, event: SurfaceEvent) {
+        if !event.pressed {
+            return;
+        }
+
+        let new_rotation = match event.index {
+            ROTATION_DEFAULT_BUTTON => Some(Rotation::Default),
+            ROTATION_UPSIDE_DOWN => Some(Rotation::UpsideDown),
+            ROTATION_LEFT_BUTTON => Some(Rotation::Left),
+            ROTATION_RIGHT_BUTTON => Some(Rotation::Right),
+            _ => None,
+        };
+
+        if let Some(new_rotation) = new_rotation {
+            rotation::set(new_rotation);
+            let mut index = 11;
+            while index <= 88 {
+                led::set_raw(index, 0);
+                // Skip the edge buttons between rows of the grid.
+                index += if index % 10 == 8 { 3 } else { 1 };
+            }
+            self.on_enter();
+        }
+    }
 }
 
 impl Page for LedsPage {
     fn on_enter(&mut self) {
         led::set_raw(79, 0x0a0a55);
 
-        self.text.draw();
+        TITLE.draw();
         self.draw_brightness_selector();
         #[cfg(feature = "launchpad-pro-mk3")]
         self.draw_mirror_toggle();
@@ -140,29 +162,5 @@ impl Page for LedsPage {
         });
 
         self.draw_brightness_selector();
-    }
-
-    fn on_surface_raw(&mut self, event: SurfaceEvent) {
-        if !event.pressed {
-            return;
-        }
-
-        let new_rotation = match event.index {
-            ROTATION_DEFAULT_BUTTON => Some(Rotation::Default),
-            ROTATION_UPSIDE_DOWN => Some(Rotation::UpsideDown),
-            ROTATION_LEFT_BUTTON => Some(Rotation::Left),
-            ROTATION_RIGHT_BUTTON => Some(Rotation::Right),
-            _ => None,
-        };
-
-        if let Some(new_rotation) = new_rotation {
-            rotation::set(new_rotation);
-            for row in 1..=8 {
-                for col in 1..=8 {
-                    led::set_raw(row * 10 + col, 0);
-                }
-            }
-            self.on_enter();
-        }
     }
 }

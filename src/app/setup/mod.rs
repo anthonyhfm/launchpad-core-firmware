@@ -50,14 +50,15 @@ impl SetupApp {
         }
     }
 
-    fn current_page_mut(&mut self) -> &mut dyn Page {
+    #[inline(never)]
+    fn enter_page(&mut self) {
         match self.page {
-            PageId::Init => &mut self.init_page,
-            PageId::Leds => &mut self.leds_page,
+            PageId::Init => self.init_page.on_enter(),
+            PageId::Leds => self.leds_page.on_enter(),
             #[cfg(feature = "pressure-sensitive")]
-            PageId::Velocity => &mut self.velocity_page,
+            PageId::Velocity => self.velocity_page.on_enter(),
             #[cfg(feature = "pressure-sensitive")]
-            PageId::Aftertouch => &mut self.aftertouch_page,
+            PageId::Aftertouch => self.aftertouch_page.on_enter(),
         }
     }
 
@@ -100,7 +101,7 @@ impl SetupApp {
     fn redraw_current_page(&mut self) {
         led::clear();
         Self::render_page_tabs();
-        self.current_page_mut().on_enter();
+        self.enter_page();
     }
 
     pub fn set_current_mode(&mut self, app: AppId) {
@@ -117,7 +118,7 @@ impl SetupApp {
 impl App for SetupApp {
     fn on_enter(&mut self) {
         Self::render_page_tabs();
-        self.current_page_mut().on_enter();
+        self.enter_page();
     }
 
     fn on_exit(&mut self) {}
@@ -126,7 +127,14 @@ impl App for SetupApp {
         // `event.index` here has already been translated for the current
         // rotation (main grid only). Edge buttons are handled in
         // `on_surface_raw` below since they never rotate in setup.
-        self.current_page_mut().on_surface(event);
+        match self.page {
+            PageId::Init => self.init_page.on_surface(event),
+            PageId::Leds => self.leds_page.on_surface(event),
+            #[cfg(feature = "pressure-sensitive")]
+            PageId::Velocity => self.velocity_page.on_surface(event),
+            #[cfg(feature = "pressure-sensitive")]
+            PageId::Aftertouch => self.aftertouch_page.on_surface(event),
+        }
     }
 
     fn on_surface_raw(&mut self, event: SurfaceEvent) {
@@ -140,7 +148,9 @@ impl App for SetupApp {
             return;
         }
 
-        self.current_page_mut().on_surface_raw(event);
+        if self.page == PageId::Leds {
+            self.leds_page.on_surface_raw(event);
+        }
     }
 
     fn on_midi(&mut self, _event: MidiEvent) {}
@@ -148,7 +158,9 @@ impl App for SetupApp {
     fn on_aftertouch(&mut self, _event: AftertouchEvent) {}
 
     fn on_tick(&mut self) {
-        self.current_page_mut().on_tick();
+        if self.page == PageId::Init {
+            self.init_page.on_tick();
+        }
     }
 
     fn take_requested_app_switch(&mut self) -> Option<AppId> {

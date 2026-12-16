@@ -57,20 +57,16 @@ impl LedColor {
     }
 
     fn scaled(self, factor: u8) -> Self {
-        match self.kind {
-            1 => Self {
-                kind: 1,
-                r: scale_channel(self.r, factor, 63),
-                g: scale_channel(self.g, factor, 63),
-                b: scale_channel(self.b, factor, 63),
-            },
-            2 => Self {
-                kind: 2,
-                r: scale_channel(self.r & 0x3f, factor, 63),
-                g: scale_channel(self.g & 0x3f, factor, 63),
-                b: scale_channel(self.b & 0x3f, factor, 63),
-            },
-            _ => Self::NONE,
+        let mask = match self.kind {
+            1 => 0xff,
+            2 => 0x3f,
+            _ => return Self::NONE,
+        };
+        Self {
+            kind: self.kind,
+            r: scale_channel(self.r & mask, factor),
+            g: scale_channel(self.g & mask, factor),
+            b: scale_channel(self.b & mask, factor),
         }
     }
 }
@@ -189,8 +185,7 @@ pub fn set_palette_raw(index: u8, velocity: u8) {
     #[cfg(not(feature = "rgb-color"))]
     let (r, g, b) = rg_palette_rgb(velocity);
 
-    update_base(index, LedColor::raw6(r, g, b));
-    driver::set_led_raw(index, r, g, b);
+    set_rgb_raw(index, r, g, b);
 }
 
 pub fn novation(index: u8, velocity: u8) {
@@ -205,8 +200,7 @@ pub fn novation_raw(index: u8, velocity: u8) {
     #[cfg(not(feature = "rgb-color"))]
     let (r, g, b) = rg_palette_rgb(velocity);
 
-    update_base(index, LedColor::raw6(r, g, b));
-    driver::set_led_raw(index, r, g, b);
+    set_rgb_raw(index, r, g, b);
 }
 
 /// Fixed DAW palette, independent of the Performance palette selection.
@@ -335,25 +329,16 @@ pub fn tick() {
         for index in 0..LED_COUNT {
             let pulse = state.pulse[index];
             let flash = state.flash[index];
-            if !flash.is_none() && !pulse.is_none() {
-                render_color(
-                    index as u8,
-                    if flash_on { flash } else { pulse.scaled(pulse_factor) },
-                );
+            let colour = if !flash.is_none() && flash_on {
+                flash
+            } else if !pulse.is_none() {
+                pulse.scaled(pulse_factor)
+            } else if !flash.is_none() {
+                state.base[index]
+            } else {
                 continue;
-            }
-            if !pulse.is_none() {
-                render_color(index as u8, pulse.scaled(pulse_factor));
-                continue;
-            }
-
-            let flash = state.flash[index];
-            if !flash.is_none() {
-                render_color(
-                    index as u8,
-                    if flash_on { flash } else { state.base[index] },
-                );
-            }
+            };
+            render_color(index as u8, colour);
         }
     });
 }
@@ -462,6 +447,7 @@ fn is_valid_index(index: u8) -> bool {
     (index as usize) < LED_COUNT
 }
 
+#[inline(never)]
 fn render_color(index: u8, color: LedColor) {
     match color.kind {
         1 => {
@@ -474,7 +460,11 @@ fn render_color(index: u8, color: LedColor) {
 }
 
 fn pulse_factor(tempo_counter: u32, tempo_bar: u32) -> u8 {
-    let tempo_bar = if tempo_bar == 0 { DEFAULT_TEMPO_BAR_TICKS } else { tempo_bar };
+    let tempo_bar = if tempo_bar == 0 {
+        DEFAULT_TEMPO_BAR_TICKS
+    } else {
+        tempo_bar
+    };
     let half_bar = (tempo_bar >> 1).max(1);
     let t = tempo_counter % half_bar;
 
@@ -485,8 +475,8 @@ fn pulse_factor(tempo_counter: u32, tempo_bar: u32) -> u8 {
     }
 }
 
-fn scale_channel(value: u8, factor: u8, max: u8) -> u8 {
-    (((value as u16) * (factor as u16)) / (max as u16)) as u8
+fn scale_channel(value: u8, factor: u8) -> u8 {
+    ((u16::from(value) * u16::from(factor)) / 63) as u8
 }
 
 fn rg_palette_rgb(velocity: u8) -> (u8, u8, u8) {

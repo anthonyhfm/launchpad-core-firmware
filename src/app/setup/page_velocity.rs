@@ -12,20 +12,18 @@ const CURVE_END: u8 = 23;
 #[cfg(feature = "pad-trigger-threshold")]
 const PAD_TRIGGER_START: u8 = 25;
 
-pub struct VelocityPage {
-    text: Text,
-}
+const TITLE: Text = Text::new(
+    [0b10111110, 0b10111010, 0b10110010, 0b01011111],
+    0b11100011,
+    0xFFAA00,
+    0xFFFBCC,
+);
+
+pub struct VelocityPage;
 
 impl VelocityPage {
     pub const fn new() -> Self {
-        Self {
-            text: Text::new(
-                [0b10111110, 0b10111010, 0b10110010, 0b01011111],
-                0b11100011,
-                0xFFAA00,
-                0xFFFBCC,
-            ),
-        }
+        Self
     }
 
     fn draw(&self) {
@@ -61,7 +59,7 @@ impl VelocityPage {
 impl Page for VelocityPage {
     fn on_enter(&mut self) {
         led::set_raw(69, 0x551500);
-        self.text.draw();
+        TITLE.draw();
         self.draw();
         #[cfg(feature = "pad-trigger-threshold")]
         self.draw_pad_trigger_selector();
@@ -93,7 +91,7 @@ impl Page for VelocityPage {
             if settings::with(|s| s.velocity_enabled) == 0 {
                 return;
             }
-            
+
             let new_curve = event.index - CURVE_START;
             settings::update(|s| s.velocity_curve = new_curve);
             self.draw();

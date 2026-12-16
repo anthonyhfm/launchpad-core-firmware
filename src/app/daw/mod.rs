@@ -330,8 +330,10 @@ impl DawApp {
                     Model::Pro => matches!(layout, 5 | 0x0a..=0x0c),
                     _ => false,
                 };
-                if MODEL == Model::Pro && faders {
-                    for fader in &mut self.banks[0].faders {
+                if MODEL == Model::Pro && faders
+                    && let Some(bank) = self.banks.first_mut()
+                {
+                    for fader in &mut bank.faders {
                         fader.colour = 0;
                     }
                 }
@@ -700,13 +702,14 @@ impl DawApp {
     }
     fn render_fader(horizontal: bool, i: usize, f: &fader::Fader) {
         let colour = led::novation_rgb(f.colour);
+        let position = i32::from(f.position());
         for step in 0..8 {
             let index = if horizontal {
                 (8 - i as u8) * 10 + step as u8 + 1
             } else {
                 (step as u8 + 1) * 10 + i as u8 + 1
             };
-            let brightness = f.brightness(step) as u16;
+            let brightness = f.brightness(position, step) as u16;
             let rgb = colour.map(|c| (c as u16 * brightness / 255) as u8);
             led::daw_raw(index, rgb, None, false);
         }
