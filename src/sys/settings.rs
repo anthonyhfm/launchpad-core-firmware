@@ -107,27 +107,24 @@ impl Settings {
         let mut changed = false;
 
         for slot in 0..3 {
-            let is_zeroed = self.custom_palette[slot]
-                .iter()
-                .all(|channel| channel.iter().all(|value| *value == 0));
-            let is_erased = self.custom_palette[slot]
-                .iter()
-                .all(|channel| channel.iter().all(|value| *value == 0xff));
-
-            if !is_zeroed && !is_erased {
-                continue;
-            }
-
-            for index in 0..128 {
-                let (r, g, b) = PALETTE_NOVATION.rgb(index as u8);
-                self.custom_palette[slot][0][index] = r;
-                self.custom_palette[slot][1][index] = g;
-                self.custom_palette[slot][2][index] = b;
-            }
-            changed = true;
+            changed |= self.fill_palette_template(slot);
         }
 
         changed
+    }
+
+    #[inline(never)]
+    pub(crate) fn fill_palette_template(&mut self, slot: usize) -> bool {
+        let palette = &mut self.custom_palette[slot];
+        let first = palette[0][0];
+        if (first == 0 || first == 0xff)
+            && palette.iter().flatten().all(|&value| value == first)
+        {
+            *palette = PALETTE_NOVATION.into_channels();
+            true
+        } else {
+            false
+        }
     }
 
     fn encode(&self, out: &mut [u8]) {
@@ -142,13 +139,8 @@ impl Settings {
         out[SETTINGS_DATA_OFFSET + 5] = self.palette;
         out[SETTINGS_DATA_OFFSET + 6] = self.mirror_enabled;
 
-        let mut pos = PALETTE_OFFSET;
-        for slot in &self.custom_palette {
-            for channel in slot {
-                out[pos..pos + 128].copy_from_slice(channel);
-                pos += 128;
-            }
-        }
+        let channels = self.custom_palette.as_flattened().as_flattened();
+        out[PALETTE_OFFSET..BASE_WIRE_SIZE].copy_from_slice(channels);
         #[cfg(feature = "pad-trigger-threshold")]
         {
             out[BASE_WIRE_SIZE] = self.pad_trigger_level;
@@ -167,13 +159,8 @@ impl Settings {
         self.palette = input[SETTINGS_DATA_OFFSET + 5];
         self.mirror_enabled = input[SETTINGS_DATA_OFFSET + 6];
 
-        let mut pos = PALETTE_OFFSET;
-        for slot in 0..3 {
-            for channel in 0..3 {
-                self.custom_palette[slot][channel].copy_from_slice(&input[pos..pos + 128]);
-                pos += 128;
-            }
-        }
+        let channels = self.custom_palette.as_flattened_mut().as_flattened_mut();
+        channels.copy_from_slice(&input[PALETTE_OFFSET..BASE_WIRE_SIZE]);
         #[cfg(feature = "pad-trigger-threshold")]
         {
             self.pad_trigger_level = input
@@ -193,7 +180,13 @@ struct SettingsSlot {
 unsafe impl Sync for SettingsSlot {}
 
 static SETTINGS: SettingsSlot = SettingsSlot {
-    inner: UnsafeCell::new(Settings::empty()),
+    // Keep the entire slot zero-initialized so the palette buffers live in .bss.
+    // The device loads settings before scanning pads and uses the configured default.
+    inner: UnsafeCell::new(Settings {
+        #[cfg(feature = "pad-trigger-threshold")]
+        pad_trigger_level: 0,
+        ..Settings::empty()
+    }),
 };
 
 pub fn get() -> Settings {
@@ -296,6 +289,7 @@ fn valid_wire_len(input: &[u8]) -> Option<usize> {
     (stored_crc == crc32(&input[SETTINGS_DATA_OFFSET..BASE_WIRE_SIZE])).then_some(BASE_WIRE_SIZE)
 }
 
+#[inline(never)]
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
 

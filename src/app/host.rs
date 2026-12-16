@@ -109,8 +109,9 @@ impl AppHost {
             let mut canonical_event = event;
             canonical_event.index = self.to_canonical_index(event.index);
 
-            self.active_app_mut().on_surface(canonical_event);
-            self.active_app_mut().on_surface_raw(event);
+            let active = self.active_app_mut();
+            active.on_surface(canonical_event);
+            active.on_surface_raw(event);
         }
 
         #[cfg(feature = "no-setup-btn")]
@@ -215,6 +216,7 @@ impl AppHost {
         self.apply_requested_app_switch();
     }
 
+    #[inline(never)]
     fn apply_requested_app_switch(&mut self) {
         if let Some(app) = self.active_app_mut().take_requested_app_switch() {
             let app = if self.current == AppId::Boot {

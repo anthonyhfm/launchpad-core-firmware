@@ -84,6 +84,10 @@ impl ColorPalette {
         return Self { red, green, blue };
     }
 
+    pub(crate) const fn into_channels(self) -> [[u8; 128]; 3] {
+        [self.red, self.green, self.blue]
+    }
+
     pub fn rgb(&self, index: u8) -> (u8, u8, u8) {
         let index = (index as usize) % 128;
         (self.red[index], self.green[index], self.blue[index])

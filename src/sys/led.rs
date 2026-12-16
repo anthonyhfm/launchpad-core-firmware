@@ -303,6 +303,7 @@ pub fn flash_rgb_raw(index: u8, r: u8, g: u8, b: u8) {
     render_flash(index, color);
 }
 
+#[inline(never)]
 pub fn clear() {
     LED_STATE.with(|state| {
         state.base = [LedColor::NONE; LED_COUNT];

@@ -9,7 +9,6 @@ use crate::app::AppId;
 use crate::app::apptrait::App;
 use crate::app::events::{AftertouchEvent, MidiEvent, SurfaceEvent};
 use crate::sys::{led, settings};
-use crate::utils::palette::PALETTE_NOVATION;
 
 #[cfg(feature = "launchpad-pro-mk3")]
 pub(super) const BACK_BUTTON: u8 = 91;
@@ -131,23 +130,7 @@ pub(crate) fn ensure_custom_palette_has_template(palette: u8) {
     let slot = (palette - 4) as usize;
 
     settings::update(|settings| {
-        let is_zeroed = settings.custom_palette[slot]
-            .iter()
-            .all(|channel| channel.iter().all(|value| *value == 0));
-        let is_erased = settings.custom_palette[slot]
-            .iter()
-            .all(|channel| channel.iter().all(|value| *value == 0xff));
-
-        if !is_zeroed && !is_erased {
-            return;
-        }
-
-        for index in 0..128 {
-            let (r, g, b) = PALETTE_NOVATION.rgb(index as u8);
-            settings.custom_palette[slot][0][index] = r;
-            settings.custom_palette[slot][1][index] = g;
-            settings.custom_palette[slot][2][index] = b;
-        }
+        settings.fill_palette_template(slot);
     });
 }
 
