@@ -118,9 +118,9 @@ impl Settings {
         let palette = &mut self.custom_palette[slot];
         let first = palette[0][0];
         if (first == 0 || first == 0xff)
-            && palette.iter().flatten().all(|&value| value == first)
+            && palette.as_flattened().iter().all(|&value| value == first)
         {
-            *palette = PALETTE_NOVATION.into_channels();
+            *palette = const { PALETTE_NOVATION.into_channels() };
             true
         } else {
             false

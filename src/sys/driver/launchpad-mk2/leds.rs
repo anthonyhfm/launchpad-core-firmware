@@ -51,6 +51,7 @@ const RAW_GREEN_OFFSET: usize = MK2_KEY_COUNT;
 const RAW_BLUE_OFFSET: usize = MK2_KEY_COUNT * 2;
 const RAW_RGB_SIZE: usize = MK2_KEY_COUNT * 3;
 
+#[inline(never)]
 fn apply_led_brightness(value: u8, brightness: u8) -> u8 {
     let value = value.min(0x3f);
     if value == 0 {
@@ -146,6 +147,7 @@ impl Leds {
         self.write_scaled_key(key);
     }
 
+    #[inline(never)]
     fn write_scaled_key(&mut self, key: usize) {
         self.plane[RED_MAP[key] as usize] =
             self.scale_intensity(self.raw_rgb[RAW_RED_OFFSET + key]);

@@ -204,6 +204,7 @@ pub fn novation_raw(index: u8, velocity: u8) {
 }
 
 /// Fixed DAW palette, independent of the Performance palette selection.
+#[cfg_attr(feature = "launchpad-mk2", inline(never))]
 pub fn novation_rgb(value: u8) -> [u8; 3] {
     #[cfg(feature = "rgb-color")]
     let (r, g, b) = PALETTE_NOVATION.rgb(value);
@@ -213,6 +214,7 @@ pub fn novation_rgb(value: u8) -> [u8; 3] {
 }
 
 /// Replace a DAW LED's complete state at its physical address.
+#[cfg_attr(feature = "launchpad-mk2", inline(never))]
 pub fn daw_raw(index: u8, base: [u8; 3], flash: Option<[u8; 3]>, pulse: bool) {
     if !is_valid_index(index) {
         return;

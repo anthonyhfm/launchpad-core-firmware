@@ -34,6 +34,7 @@ impl Light {
         pulsing: false,
     };
 
+    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
     fn palette(&mut self, channel: u8, value: u8) {
         let rgb = led::novation_rgb(value);
         match channel {
@@ -122,11 +123,13 @@ impl DawApp {
         )
     }
 
+    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
     fn send(&self, index: u8, value: u8) {
         let (status, address) = self.surface_message(index);
         driver::send_midi(MidiPort::Daw, &[status, address, value]);
     }
 
+    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
     fn release_all(&mut self) {
         for index in 0..128 {
             if self.held[index] {
@@ -181,6 +184,7 @@ impl DawApp {
         self.change_view(page, layout, 0, None);
     }
 
+    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
     fn reply(&self, command: u8, payload: &[u8]) {
         let Some(product) = MODEL.product() else {
             return;
@@ -653,6 +657,7 @@ impl DawApp {
         }
     }
 
+    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
     fn render_index(&self, index: u8) {
         if !self.visible || !MODEL.valid_index(index) {
             return;
@@ -700,6 +705,7 @@ impl DawApp {
             Self::render_fader(b.horizontal, i, f);
         }
     }
+    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
     fn render_fader(horizontal: bool, i: usize, f: &fader::Fader) {
         let colour = led::novation_rgb(f.colour);
         let position = i32::from(f.position());

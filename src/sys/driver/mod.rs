@@ -212,6 +212,7 @@ pub fn set_brightness(brightness: u8) {
     let _ = with(|driver| driver.set_brightness(brightness));
 }
 
+#[cfg_attr(feature = "launchpad-mk2", inline(never))]
 pub fn send_midi(port: MidiPort, data: &[u8]) {
     let _ = with(|driver| driver.send_midi(port, data));
 }
