@@ -4,6 +4,8 @@
 mod fader;
 #[cfg(feature = "launchpad-mk2")]
 mod mk2;
+#[cfg(feature = "mk2-live-config")]
+pub(super) use mk2::channel as user_channel;
 pub mod profile;
 pub mod protocol;
 

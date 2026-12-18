@@ -119,6 +119,7 @@ pub mod led {
 pub mod settings {
     #[derive(Copy, Clone)]
     pub struct Settings {
+        pub user_channels: [u8; 2],
         pub brightness: u8,
         pub palette: u8,
         pub mirror_enabled: u8,
@@ -129,7 +130,7 @@ pub mod settings {
     }
     thread_local! {
         static STATE: std::cell::RefCell<Settings> = std::cell::RefCell::new(Settings {
-            brightness:7,palette:4, mirror_enabled:0,aftertouch_curve:0,
+            user_channels:[0;2], brightness:7,palette:4, mirror_enabled:0,aftertouch_curve:0,
             velocity_enabled: 1, velocity_curve: 1, aftertouch_mode: 1,
         });
     }

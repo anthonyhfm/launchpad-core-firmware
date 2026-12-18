@@ -110,6 +110,7 @@ launchpad-mini-mk3 = [
   "cortex-m/critical-section-single-core",
 ]
 
+mk2-live-config = ["launchpad-mk2"]
 launchpad-mk2 = [
   "compact-note",
   "no-setup-btn",

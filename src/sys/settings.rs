@@ -18,18 +18,26 @@ const BASE_WIRE_SIZE: usize = PALETTE_OFFSET + CUSTOM_PALETTE_BYTES;
 #[cfg(feature = "pad-trigger-threshold")]
 pub const PAD_TRIGGER_LEVELS: u8 = 4;
 #[cfg(feature = "pad-trigger-threshold")]
-pub const DEFAULT_PAD_TRIGGER_LEVEL: u8 = if cfg!(feature = "launchpad-pro") { 1 } else { 0 };
-const SETTINGS_WIRE_SIZE: usize =
-    BASE_WIRE_SIZE + cfg!(feature = "pad-trigger-threshold") as usize;
+pub const DEFAULT_PAD_TRIGGER_LEVEL: u8 = if cfg!(feature = "launchpad-pro") {
+    1
+} else {
+    0
+};
+const SETTINGS_WIRE_SIZE: usize = BASE_WIRE_SIZE
+    + cfg!(feature = "pad-trigger-threshold") as usize
+    + 2 * cfg!(feature = "launchpad-mk2") as usize;
 
 #[cfg(feature = "launchpad-pro-mk3")]
 const _: () = assert!(
-    SETTINGS_WIRE_SIZE
-        <= crate::sys::driver::common::storage::external::SETTINGS_SIZE as usize
+    SETTINGS_WIRE_SIZE <= crate::sys::driver::common::storage::external::SETTINGS_SIZE as usize
 );
 
 #[derive(Copy, Clone)]
 pub struct Settings {
+    // Zero means follow the MK2 bootloader. Persist overrides across builds
+    // even if the optional Live editor is disabled.
+    #[cfg(feature = "launchpad-mk2")]
+    pub user_channels: [u8; 2],
     pub brightness: u8,
     pub velocity_enabled: u8,
     pub velocity_curve: u8,
@@ -51,6 +59,8 @@ impl Settings {
             aftertouch_mode: 0,
             aftertouch_curve: 0,
             palette: 0,
+            #[cfg(feature = "launchpad-mk2")]
+            user_channels: [0; 2],
             mirror_enabled: 0,
             #[cfg(feature = "pad-trigger-threshold")]
             pad_trigger_level: DEFAULT_PAD_TRIGGER_LEVEL,
@@ -66,6 +76,8 @@ impl Settings {
             aftertouch_mode: 0,
             aftertouch_curve: 0,
             palette: 0,
+            #[cfg(feature = "launchpad-mk2")]
+            user_channels: [0; 2],
             mirror_enabled: 0,
             #[cfg(feature = "pad-trigger-threshold")]
             pad_trigger_level: DEFAULT_PAD_TRIGGER_LEVEL,
@@ -146,11 +158,25 @@ impl Settings {
             out[BASE_WIRE_SIZE] = self.pad_trigger_level;
         }
 
+        #[cfg(feature = "launchpad-mk2")]
+        out[BASE_WIRE_SIZE..].copy_from_slice(&self.user_channels);
         let crc = crc32(&out[SETTINGS_DATA_OFFSET..SETTINGS_WIRE_SIZE]);
         out[SETTINGS_CRC_OFFSET..SETTINGS_DATA_OFFSET].copy_from_slice(&crc.to_le_bytes());
     }
 
     fn decode_into(&mut self, input: &[u8]) {
+        #[cfg(feature = "launchpad-mk2")]
+        {
+            self.user_channels = [0; 2];
+            if let Some(&[a, b]) = input.get(BASE_WIRE_SIZE..) {
+                if (5..=7).contains(&a) {
+                    self.user_channels[0] = a;
+                }
+                if (13..=15).contains(&b) {
+                    self.user_channels[1] = b;
+                }
+            }
+        }
         self.brightness = input[SETTINGS_DATA_OFFSET];
         self.velocity_enabled = input[SETTINGS_DATA_OFFSET + 1];
         self.velocity_curve = input[SETTINGS_DATA_OFFSET + 2];

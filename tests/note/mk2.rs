@@ -160,6 +160,44 @@ fn scrolling_loops_stops_and_restores_latest_feedback() {
     assert_eq!(DAW.take(), [[240, 0, 32, 41, 2, 24, 21, 247]]);
     assert_eq!(color(11), 45);
 }
+#[cfg(feature = "mk2-live-config")]
+#[test]
+fn mixer_config_is_live_only() {
+    let mut s = app::setup::SetupApp::new();
+    s.on_enter();
+    assert_eq!(color(98), 0);
+    tap(&mut s, 12);
+    assert_ne!(color(98), 0);
+    let mixer = |s: &mut app::setup::SetupApp, pressed| {
+        s.on_surface_raw(SurfaceEvent {
+            index: 98,
+            pressed,
+            value: 127,
+        })
+    };
+    mixer(&mut s, true);
+    for p in [48, 37, 41, 35] {
+        tap(&mut s, p);
+    }
+    assert_eq!(settings::get().user_channels, [7, 14]);
+    mixer(&mut s, false);
+    assert_eq!(s.finish_setup(), Some(AppId::Daw));
+    let mut a = start_live();
+    for layout in [1, 2] {
+        sysex(&mut a, &[34, layout]);
+        tap(&mut a, 11);
+    }
+    assert_eq!(
+        DAW.take(),
+        [
+            [0x97, 36, 127],
+            [0x97, 36, 0],
+            [0x9e, 11, 127],
+            [0x9e, 11, 0]
+        ]
+    );
+}
+
 #[test]
 fn live_handshake_and_quit_restore_session() {
     let mut a = start_live();

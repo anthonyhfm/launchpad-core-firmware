@@ -137,7 +137,7 @@ fn device_cfg(name: &str) -> Option<DeviceCfg> {
         "mk2" => Some(DeviceCfg {
             device: "mk2",
             model_name: "Launchpad MK2",
-            feature: "launchpad-mk2",
+            feature: "launchpad-mk2,mk2-live-config",
             target_triple: "thumbv7m-none-eabi",
             identity_family: [0x69, 0x00],
             syx_product: "/mk2",

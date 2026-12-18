@@ -76,7 +76,7 @@ impl InitPage {
     #[cfg_attr(feature = "launchpad-mk2", inline(never))]
     fn draw_mode_selector(&self) {
         let mode = self.active_mode();
-        #[cfg(feature = "app-config")]
+        #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
         led::set_raw(
             super::SHIFT,
             if super::page_config::ConfigPage::available(mode) {

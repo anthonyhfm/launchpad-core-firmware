@@ -2,7 +2,8 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
 pub mod page;
-#[cfg(feature = "app-config")]
+#[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
+#[cfg_attr(feature = "mk2-live-config", path = "page_live.rs")]
 mod page_config;
 pub mod page_init;
 pub mod page_leds;
@@ -30,15 +31,17 @@ use crate::app::setup::page_aftertouch::AftertouchPage;
 #[cfg(feature = "pressure-sensitive")]
 use crate::app::setup::page_velocity::VelocityPage;
 
-#[cfg(feature = "app-config")]
-const SHIFT: u8 = if cfg!(feature = "launchpad-pro-mk3") {
+#[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
+const SHIFT: u8 = if cfg!(feature = "mk2-live-config") {
+    98
+} else if cfg!(feature = "launchpad-pro-mk3") {
     90
 } else {
     80
 };
 
 pub struct SetupApp {
-    #[cfg(feature = "app-config")]
+    #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
     pub(super) config: page_config::ConfigPage,
     page: PageId,
     init_page: InitPage,
@@ -52,7 +55,7 @@ pub struct SetupApp {
 impl SetupApp {
     pub const fn new() -> Self {
         Self {
-            #[cfg(feature = "app-config")]
+            #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
             config: page_config::ConfigPage::new(),
             page: PageId::Init,
             init_page: InitPage::new(),
@@ -68,7 +71,7 @@ impl SetupApp {
     fn enter_page(&mut self) {
         match self.page {
             PageId::Init => self.init_page.on_enter(),
-            #[cfg(feature = "app-config")]
+            #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
             PageId::Config => self.config.on_enter(),
             PageId::Leds => self.leds_page.on_enter(),
             #[cfg(feature = "pressure-sensitive")]
@@ -140,7 +143,7 @@ impl App for SetupApp {
     }
 
     fn on_exit(&mut self) {
-        #[cfg(feature = "app-config")]
+        #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
         if self.page == PageId::Config {
             self.page = PageId::Init;
         }
@@ -151,7 +154,7 @@ impl App for SetupApp {
         // rotation (main grid only). Edge buttons are handled in
         // `on_surface_raw` below since they never rotate in setup.
         match self.page {
-            #[cfg(feature = "app-config")]
+            #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
             PageId::Config => self.config.on_surface(event),
             PageId::Init => self.init_page.on_surface(event),
             PageId::Leds => self.leds_page.on_surface(event),
@@ -163,7 +166,7 @@ impl App for SetupApp {
     }
 
     fn on_surface_raw(&mut self, event: SurfaceEvent) {
-        #[cfg(feature = "app-config")]
+        #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
         if self.page == PageId::Config {
             if event.index == SHIFT && !event.pressed {
                 self.page = PageId::Init;
@@ -172,7 +175,7 @@ impl App for SetupApp {
             return;
         }
 
-        #[cfg(feature = "app-config")]
+        #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
         if self.page == PageId::Init
             && event.index == SHIFT
             && event.pressed
