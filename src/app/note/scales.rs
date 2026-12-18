@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Anthony Hofmeister
 
 // Semitone offsets from the tonic. Each model orders these by selector pad.
 #[cfg(feature = "launchpad-pro")]

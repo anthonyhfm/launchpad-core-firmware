@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Anthony Hofmeister
+
 // Original Launchpad Pro only. Scale order, navigation and colours adapted
 // from lpp-performance-cfw note.c and scale.c.
 use super::*;

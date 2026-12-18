@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Anthony Hofmeister
 
 use super::performance::apply_velocity_curve;
 use super::{AftertouchEvent, App, AppId, MidiEvent, MidiPort, SurfaceEvent};

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Anthony Hofmeister
+
 // Launchpad MK2 Programmer's Reference v1.03 pp. 4, 6–10, 14–16.
 use super::{MODEL, led};
 use crate::utils::layout::dr_to_xy;
@@ -141,7 +143,7 @@ impl Scroll {
 // MK2 171 ASCII 32..127, width followed by columns (bit 7 is the top).
 #[rustfmt::skip]
 const FONT:[[u8;6];96]=[
-    [4, 0x00, 0x00, 0x00, 0x00, 0x00], //  
+    [4, 0x00, 0x00, 0x00, 0x00, 0x00], // Space
     [1, 0xfb, 0x00, 0x00, 0x00, 0x00], // !
     [3, 0xe0, 0x00, 0xe0, 0x00, 0x00], // "
     [5, 0x28, 0xfe, 0x28, 0xfe, 0x28], // #

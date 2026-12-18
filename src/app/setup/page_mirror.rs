@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Anthony Hofmeister
 
 use super::{page::Page, page_leds::LedsPage, text::Text};
 use crate::app::{AppId, SurfaceEvent};

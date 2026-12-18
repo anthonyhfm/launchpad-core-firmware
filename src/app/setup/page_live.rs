@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Anthony Hofmeister
+
 // CoreFW Live CFG. Match the MK2 bootloader's User rows (guide p. 4).
 use super::{page::Page, text::Text};
 use crate::app::{AppId, SurfaceEvent, daw};

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Anthony Hofmeister
+
 // rustc --edition 2024 --test --cfg 'feature="launchpad-pro"' --cfg 'feature="melodic"' --cfg 'feature="app-config"' --cfg 'feature="rgb-color"' tests/note.rs -o target/note-test && target/note-test
 #![allow(dead_code)]
 use std::cell::RefCell;
