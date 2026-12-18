@@ -22,6 +22,8 @@ pub enum Command<'a> {
     SessionColours(u8, u8),
     Stop(u8),
     Lights(&'a [u8]),
+    #[cfg(feature = "launchpad-mk2")]
+    Scroll(&'a [u8]),
     LegacyLights(u8, &'a [u8]),
 }
 
@@ -102,15 +104,50 @@ pub(super) fn decode_for_port(
             (Model::Pro, 0x21, [mode @ (0 | 1)]) if daw_port => {
                 Some(Command::ProLiveMode(*mode == 0))
             }
-            (Model::Mk2, 0x22, [layout @ 0..=7]) | (Model::Pro, 0x22, [layout @ 0..=0x0d])
-                if daw_port && legacy_live =>
-            {
+            (Model::Mk2, 0x22, [layout @ 0..=7]) if daw_port || *layout < 6 => {
                 Some(Command::LegacyLiveLayout(*layout))
             }
-            (Model::Pro, 0x22, [3]) | (Model::Mk2, 0x22, [1]) => Some(Command::Performance),
+            (Model::Pro, 0x22, [layout @ 0..=0x0d]) if daw_port && legacy_live => {
+                Some(Command::LegacyLiveLayout(*layout))
+            }
+            (Model::Pro, 0x22, [3]) => Some(Command::Performance),
             (Model::Pro, 0x22, [0]) => Some(Command::Layout(0, 0)),
-            (Model::Mk2, 0x22, [layout @ (0 | 4 | 5)]) => Some(Command::Layout(*layout, 0)),
             (Model::Pro, 0x2c, [layout @ (2 | 3)]) => Some(Command::Layout(*layout, 0)),
+            #[cfg(feature = "launchpad-mk2")]
+            (Model::Mk2, 0x14, [] | [_, 0..=1, _, ..]) if p.len() <= 252 => {
+                Some(Command::Scroll(p))
+            }
+            // MK2 v1.03 pp. 11–16. FW 171 consumes (mode, address, colour)
+            // triples for effects, and (axis, colour) pairs for rows/columns.
+            (Model::Mk2, 0x0a | 0x0b | 0x0c | 0x0d | 0x23 | 0x28, _) => {
+                let (size, limit) = match cmd {
+                    0x0a => (2, 80),
+                    0x0b => (4, 80),
+                    0x0c | 0x0d => (2, 9),
+                    _ => (3, 80),
+                };
+                if p.is_empty() || p.len() > size * limit || p.len() % size != 0 {
+                    return None;
+                }
+                for entry in p.chunks_exact(size) {
+                    if matches!(cmd, 12 | 13) {
+                        if entry[0] > 8 {
+                            return None;
+                        }
+                        continue;
+                    }
+                    if size == 3 && entry[0] != 0 || size == 4 && entry[1..].iter().any(|&v| v > 63)
+                    {
+                        return None;
+                    }
+                    let addr = entry[(size == 3) as usize];
+                    if !((11..=89).contains(&addr) && addr % 10 != 0 || (104..=111).contains(&addr))
+                    {
+                        return None;
+                    }
+                }
+                Some(Command::LegacyLights(cmd, p))
+            }
             (Model::Mk2 | Model::Pro, 0x2b, entries) if faders_valid(entries) => {
                 Some(Command::LegacyFaders(entries))
             }

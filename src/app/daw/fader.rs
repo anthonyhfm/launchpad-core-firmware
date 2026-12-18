@@ -38,7 +38,7 @@ impl Fader {
     }
 
     pub fn press(&mut self, step: usize, velocity: u8) -> bool {
-        if self.colour == 0 {
+        if !cfg!(feature = "launchpad-mk2") && self.colour == 0 {
             return false;
         }
 
@@ -46,7 +46,12 @@ impl Fader {
         self.start = self.position();
         self.target = values[step];
         self.elapsed = 0;
-        self.duration = (20 + (127 - velocity.clamp(1, 127)) as u32 * 1980 / 126) as u16;
+        // MK2 171 steps every 2 ms by max(1, floor(distance/10)).
+        if cfg!(feature = "launchpad-mk2") {
+            self.duration = (self.value.abs_diff(self.target) / 10).max(1) as u16;
+        } else {
+            self.duration = (20 + (127 - velocity.clamp(1, 127)) as u32 * 1980 / 126) as u16;
+        }
 
         if self.start == (self.target as u16) << 8 {
             self.stop();
@@ -61,6 +66,22 @@ impl Fader {
             return false;
         }
 
+        if cfg!(feature = "launchpad-mk2") {
+            self.elapsed ^= 1;
+            if self.elapsed != 0 {
+                return false;
+            }
+            let delta = self.duration as u8;
+            self.value = if self.value < self.target {
+                self.value.saturating_add(delta).min(self.target)
+            } else {
+                self.value.saturating_sub(delta).max(self.target)
+            };
+            if self.value == self.target {
+                self.stop();
+            }
+            return true;
+        }
         self.elapsed = self.elapsed.saturating_add(1);
         if self.elapsed < self.duration && self.elapsed % 2 != 0 {
             return false;
@@ -77,7 +98,7 @@ impl Fader {
     }
 
     pub(super) fn position(&self) -> u16 {
-        if !self.moving() {
+        if cfg!(feature = "launchpad-mk2") || !self.moving() {
             return (self.value as u16) << 8;
         }
 
@@ -97,6 +118,18 @@ impl Fader {
             return 0;
         }
 
+        if cfg!(feature = "launchpad-mk2") {
+            let lit = if !self.bipolar {
+                self.value != 0 && self.value >= UNIPOLAR[step]
+            } else if (63..=64).contains(&self.value) {
+                matches!(step, 3 | 4)
+            } else if self.value < 63 {
+                step <= 3 && self.value <= BIPOLAR[step]
+            } else {
+                step >= 4 && self.value >= BIPOLAR[step]
+            };
+            return if lit { 255 } else { 0 };
+        }
         if !self.bipolar {
             let (low, high) = if step == 0 {
                 (0, 1)

@@ -37,10 +37,10 @@ mod app {
     pub(crate) use super::events::SurfaceEvent;
     #[cfg(any(feature = "app-config", feature = "launchpad-x"))]
     pub(crate) use super::note;
-    #[cfg(feature = "launchpad-x")]
+    #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2"))]
     pub(crate) use super::{AftertouchEvent, App, MidiEvent, performance};
     pub use super::{AppId, apptrait, events};
-    #[cfg(feature = "launchpad-x")]
+    #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2"))]
     pub mod daw;
     #[cfg(any(feature = "app-config", feature = "compact-note"))]
     pub mod setup;
@@ -69,6 +69,12 @@ thread_local! {
     static LED:RefCell<[u32;110]>=RefCell::new([0;110]);
 }
 mod driver {
+    #[cfg(feature = "launchpad-mk2")]
+    pub mod launchpad_mk2 {
+        pub fn user_channels() -> [u8; 2] {
+            [5, 13]
+        }
+    }
     use super::*;
     pub fn highspeed_leds_enabled() -> bool {
         false
@@ -78,7 +84,7 @@ mod driver {
     }
     pub fn set_brightness(_: u8) {}
     pub fn send_midi(port: MidiPort, data: &[u8]) {
-        #[cfg(feature = "launchpad-x")]
+        #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2"))]
         if port == MidiPort::Daw {
             DAW.with_borrow_mut(|tx| tx.push(data.to_vec()));
             return;
@@ -382,3 +388,7 @@ mod x;
 #[cfg(feature = "compact-note")]
 #[path = "note/compact.rs"]
 mod compact;
+
+#[cfg(feature = "launchpad-mk2")]
+#[path = "note/mk2.rs"]
+mod mk2;

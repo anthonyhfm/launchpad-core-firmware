@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Anthony Hofmeister
 
 mod fader;
+#[cfg(feature = "launchpad-mk2")]
+mod mk2;
 pub mod profile;
 pub mod protocol;
 
@@ -47,6 +49,9 @@ impl Light {
             1 => {
                 self.flash = rgb;
                 self.flashing = true;
+                if MODEL == Model::Mk2 {
+                    self.pulsing = false;
+                }
             }
             2 => {
                 self.base = rgb;
@@ -59,6 +64,8 @@ impl Light {
 }
 
 pub struct DawApp {
+    #[cfg(feature = "launchpad-mk2")]
+    scroll: mk2::Scroll,
     #[cfg(feature = "launchpad-x")]
     note: super::note::NoteApp,
     enabled: bool,
@@ -79,6 +86,8 @@ pub struct DawApp {
 impl DawApp {
     pub const fn new() -> Self {
         Self {
+            #[cfg(feature = "launchpad-mk2")]
+            scroll: mk2::Scroll::new(),
             #[cfg(feature = "launchpad-x")]
             note: super::note::NoteApp::new(),
             enabled: false,
@@ -100,6 +109,8 @@ impl DawApp {
     fn reset(&mut self) {
         self.release_all();
         self.stop();
+        #[cfg(feature = "launchpad-mk2")]
+        self.scroll.start(&[]);
         self.enabled = false;
         self.page = profile::standalone_page(MODEL);
         self.layout = profile::standalone_layout(MODEL);
@@ -118,7 +129,7 @@ impl DawApp {
     }
 
     fn surface_message(&self, index: u8) -> (u8, u8) {
-        if self.legacy_live {
+        if MODEL == Model::Mk2 || self.legacy_live {
             return profile::legacy_surface_message(MODEL, self.layout, index);
         }
         (
@@ -246,6 +257,7 @@ impl DawApp {
         // USB MIDI accepts mode selection, while DAW configuration and LED
         // feedback are handled on the DAW port.
         if port == MidiPort::Midi
+            && !(MODEL == Model::Mk2 && matches!(command, Command::LegacyLiveLayout(_)))
             && !matches!(
                 command,
                 Command::Performance | Command::Layout(..) | Command::Live(_)
@@ -321,6 +333,9 @@ impl DawApp {
             }
             Command::LegacyQuit | Command::ProLiveMode(false) => {
                 switch = self.legacy_return_app.take();
+                if MODEL == Model::Mk2 && switch.is_none() && current == AppId::Daw {
+                    switch = Some(AppId::Daw);
+                }
                 if switch.is_some() {
                     self.reset();
                     if !matches!(
@@ -340,13 +355,28 @@ impl DawApp {
                 self.legacy_live = false;
             }
             Command::LegacyLiveLayout(layout) => {
-                self.enter_legacy_live(current);
+                if MODEL != Model::Mk2 || self.legacy_live {
+                    self.enter_legacy_live(current);
+                } else {
+                    self.enabled = true;
+                }
+                #[cfg(feature = "launchpad-mk2")]
+                {
+                    self.session_framebuffer.fill(Light::OFF);
+                    self.banks[0] = Bank::new();
+                    for (n, f) in self.banks[0].faders.iter_mut().enumerate() {
+                        f.cc = 21 + n as u8;
+                        f.bipolar = layout == 5;
+                        f.value = if f.bipolar { 64 } else { 0 };
+                    }
+                }
                 let faders = match MODEL {
                     Model::Mk2 => (4..=7).contains(&layout),
                     Model::Pro => matches!(layout, 5 | 0x0a..=0x0c),
                     _ => false,
                 };
-                if MODEL == Model::Pro && faders
+                if MODEL == Model::Pro
+                    && faders
                     && let Some(bank) = self.banks.first_mut()
                 {
                     for fader in &mut bank.faders {
@@ -473,6 +503,8 @@ impl DawApp {
                     p = &p[len..];
                 }
             }
+            #[cfg(feature = "launchpad-mk2")]
+            Command::Scroll(p) => self.scroll.start(p),
             Command::LegacyLights(cmd, p) => self.legacy_lights(cmd, p),
         }
         if !matches!(command, Command::Query(_)) {
@@ -497,7 +529,15 @@ impl DawApp {
     fn legacy_lights(&mut self, cmd: u8, p: &[u8]) {
         match cmd {
             0x0a | 0x0b | 0x23 | 0x28 => {
-                for e in p.chunks_exact(if cmd == 0x0b { 4 } else { 2 }) {
+                let effect = MODEL == Model::Mk2 && matches!(cmd, 0x23 | 0x28);
+                for e in p.chunks_exact(if cmd == 0x0b {
+                    4
+                } else if effect {
+                    3
+                } else {
+                    2
+                }) {
+                    let e = &e[effect as usize..];
                     if let Some(index) = self.legacy_index(e[0]) {
                         if cmd != 0x0b {
                             self.session_framebuffer[index as usize].palette(
@@ -554,25 +594,31 @@ impl DawApp {
                 }
             }
             0x0c | 0x0d => {
-                for (n, colour) in p[1..].iter().enumerate() {
-                    let (row, col) = if cmd == 0x0c {
-                        (n as u8, p[0])
-                    } else {
-                        (p[0], n as u8)
-                    };
-                    let index = if MODEL == Model::Mk2 {
-                        if row < 8 && col <= 8 {
-                            (row + 1) * 10 + col + 1
-                        } else if row == 8 && col < 8 {
-                            91 + col
-                        } else {
-                            continue;
+                if MODEL == Model::Mk2 {
+                    for pair in p.chunks_exact(2) {
+                        for i in 0..9 {
+                            let (row, col) = if cmd == 0x0c {
+                                (i, pair[0])
+                            } else {
+                                (pair[0], i)
+                            };
+                            let index = 11 + row * 10 + col;
+                            if index < 99 {
+                                self.session_framebuffer[index as usize].palette(0, pair[1]);
+                            }
                         }
-                    } else {
-                        row * 10 + col
-                    };
-                    if MODEL.valid_index(index) {
-                        self.session_framebuffer[index as usize].palette(0, *colour);
+                    }
+                } else {
+                    for (n, colour) in p[1..].iter().enumerate() {
+                        let (row, col) = if cmd == 0x0c {
+                            (n as u8, p[0])
+                        } else {
+                            (p[0], n as u8)
+                        };
+                        let index = row * 10 + col;
+                        if MODEL.valid_index(index) {
+                            self.session_framebuffer[index as usize].palette(0, *colour);
+                        }
                     }
                 }
             }
@@ -596,7 +642,7 @@ impl DawApp {
                     && channel == 0
                     && (21..=28).contains(&event.data1)))
         {
-            if channel != 5 {
+            if channel != 5 && MODEL != Model::Mk2 {
                 self.cc_values[event.data1 as usize] = event.data2;
             }
             for b in &mut self.banks {
@@ -618,16 +664,24 @@ impl DawApp {
             return;
         }
         let colour = if kind == 0x80 { 0 } else { event.data2 };
-        if self.legacy_live
-            && matches!(
-                (MODEL, self.layout),
-                (Model::Mk2, 1 | 2) | (Model::Pro, 1..=3)
-            )
-        {
+        #[cfg(feature = "launchpad-mk2")]
+        if matches!(self.layout, 1 | 2) {
+            let Some(index) = mk2::user_led(self.layout, channel, kind == 0xb0, event.data1) else {
+                return;
+            };
+            self.session_framebuffer[index as usize]
+                .palette(if channel > 2 { 0 } else { channel }, colour);
+            self.render_index(index);
+            return;
+        }
+        #[cfg(feature = "launchpad-pro")]
+        if self.legacy_live && matches!(self.layout, 1..=3) {
             self.receive_legacy_lights(channel, kind == 0xb0, event.data1, colour);
             return;
         }
-        if channel > 2 {
+        if channel > 2
+            || (MODEL == Model::Mk2 && kind == 0xb0 && !(104..=111).contains(&event.data1))
+        {
             return;
         }
         let Some(index) = MODEL.physical_index(event.data1, kind == 0xb0) else {
@@ -637,10 +691,11 @@ impl DawApp {
         self.render_index(index);
     }
 
+    #[cfg(feature = "launchpad-pro")]
     fn receive_legacy_lights(&mut self, channel: u8, cc: bool, address: u8, colour: u8) {
         if channel == 5
             && cc
-            && matches!((MODEL, self.layout), (Model::Mk2, 1) | (Model::Pro, 3))
+            && self.layout == 3
             && let Some(index) = MODEL.legacy_top_cc_index(address)
         {
             self.session_framebuffer[index as usize].palette(0, colour);
@@ -671,6 +726,10 @@ impl DawApp {
 
     #[cfg_attr(feature = "launchpad-mk2", inline(never))]
     fn render_index(&self, index: u8) {
+        #[cfg(feature = "launchpad-mk2")]
+        if self.scroll.active() && index < 90 {
+            return;
+        }
         if !self.visible || !MODEL.valid_index(index) {
             return;
         }
@@ -710,6 +769,10 @@ impl DawApp {
     }
 
     fn render_faders(&self) {
+        #[cfg(feature = "launchpad-mk2")]
+        if self.scroll.active() {
+            return;
+        }
         if !self.visible || !self.enabled {
             return;
         }
@@ -745,6 +808,10 @@ impl DawApp {
             self.render_index(i);
         }
         self.render_faders();
+        #[cfg(feature = "launchpad-mk2")]
+        if self.scroll.active() {
+            self.scroll.draw();
+        }
         #[cfg(feature = "launchpad-x")]
         if self.page == Page::Note {
             self.note.on_enter();
@@ -764,6 +831,8 @@ impl App for DawApp {
     fn on_exit(&mut self) {
         self.release_all();
         self.stop();
+        #[cfg(feature = "launchpad-mk2")]
+        self.scroll.start(&[]);
         self.visible = false;
     }
 
@@ -858,7 +927,14 @@ impl App for DawApp {
             }
         });
 
-        self.send(index, if MODEL.is_cc(index) { 127 } else { velocity });
+        self.send(
+            index,
+            if MODEL == Model::Mk2 || MODEL.is_cc(index) {
+                127
+            } else {
+                velocity
+            },
+        );
         self.held[index as usize] = true;
     }
 
@@ -905,6 +981,16 @@ impl App for DawApp {
             self.note.on_tick();
             return;
         }
+        #[cfg(feature = "launchpad-mk2")]
+        if self.scroll.active() {
+            if self.scroll.tick() {
+                self.reply(0x15, &[]);
+                if !self.scroll.active() {
+                    self.render();
+                }
+            }
+            return;
+        }
         let Some(bank) = self.bank else {
             return;
         };
@@ -921,7 +1007,9 @@ impl App for DawApp {
                         f.value,
                     ],
                 );
-                self.cc_values[f.cc as usize] = f.value;
+                if MODEL != Model::Mk2 {
+                    self.cc_values[f.cc as usize] = f.value;
+                }
             }
 
             if moving && f.animation_frame() {

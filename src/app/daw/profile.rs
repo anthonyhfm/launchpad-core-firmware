@@ -69,9 +69,18 @@ pub(super) fn legacy_surface_message(model: Model, layout: u8, index: u8) -> (u8
         model.wire_index(index),
     );
     match (model, layout) {
-        (Model::Mk2, 1) if !model.is_cc(index) => (0x95, xy_to_dr(index)),
-        (Model::Mk2, 1) => (0xb5, standard.1),
-        (Model::Mk2, 2) => (standard.0 | 13, standard.1),
+        (Model::Mk2, 1 | 2) => {
+            #[cfg(feature = "launchpad-mk2")]
+            let ch = super::mk2::channel(layout);
+            #[cfg(not(feature = "launchpad-mk2"))]
+            let ch = if layout == 1 { 5 } else { 13 };
+            let wire = if layout == 1 && !model.is_cc(index) {
+                xy_to_dr(index)
+            } else {
+                standard.1
+            };
+            (standard.0 | ch, wire)
+        }
         (Model::Pro, 1) if is_grid(index) => (0x90, xy_to_dr(index)),
         // Launchpad Pro User Guide, Note Mode: lower-left C1, five semitones per row.
         (Model::Pro, 2) if is_grid(index) => {

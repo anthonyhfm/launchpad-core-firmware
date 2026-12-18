@@ -357,6 +357,14 @@ pub fn tempo_start() {
 
 pub fn tempo_midi_clock() {
     LED_STATE.with(|state| {
+        // The MK2 accepts free-running MIDI Clock without a Start message.
+        #[cfg(feature = "launchpad-mk2")]
+        if !state.tempo_listen || state.tempo_timer > 1500 {
+            state.tempo_timer = 0;
+            state.tempo_message_counter = 0;
+            state.tempo_listen = true;
+            return;
+        }
         if !state.tempo_listen {
             return;
         }
@@ -366,6 +374,10 @@ pub fn tempo_midi_clock() {
         if state.tempo_message_counter % MIDI_CLOCKS_PER_BEAT == 0 {
             if state.tempo_timer != 0 {
                 state.tempo_bar = (state.tempo_timer << 2).max(MIN_TEMPO_BAR_TICKS);
+                #[cfg(feature = "launchpad-mk2")]
+                {
+                    state.tempo_bar = state.tempo_bar.clamp(1000, 6000);
+                }
             }
             state.tempo_timer = 0;
         }
