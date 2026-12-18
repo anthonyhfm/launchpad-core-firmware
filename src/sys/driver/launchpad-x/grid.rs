@@ -178,7 +178,8 @@ impl Grid {
     }
 
     fn brightness_index(&self) -> usize {
-        self.leds.brightness().min(8) as usize
+        // LPX 351 maps the eight Setup positions through 0..255 to nine PWM rows.
+        [0, 1, 2, 3, 5, 6, 7, 8][self.leds.brightness().min(7) as usize]
     }
 }
 
