@@ -10,19 +10,22 @@ use crate::sys::led;
 #[cfg(feature = "rgb-color")]
 use crate::sys::settings;
 
-const PERFORMANCE_BUTTON: u8 = 11;
-const PROGRAMMER_BUTTON: u8 = 13;
-const DAW_BUTTON: u8 = 12;
+// Setup pad, app, selected colour, idle colour.
+pub(super) const MODES: &[(u8, AppId, u32, u32)] = &[
+    (11, AppId::Performance, 0x4000ff, 0x100040),
+    (12, AppId::Daw, 0x00ff00, 0x004000),
+    (13, AppId::Programmer, 0xff4000, 0x401000),
+    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    (21, AppId::Note, 0x0080ff, 0x002040),
+    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    (22, AppId::Scale, 0xff0080, 0x400020),
+];
+
 const PALETTE_RAINBOW_BUTTON: u8 = 25;
 const CUSTOM_PALETTE_START: u8 = 26;
 const SYSTEM_PALETTE_START: u8 = 15;
 
-const TITLE: Text = Text::new(
-    [0b11111101, 0b10100101, 0b10110111, 0b11100101],
-    0b11000111,
-    0xff0000,
-    0xffcccc,
-);
+const TITLE: Text = Text::cf_title([0b101, 0b101, 0b111, 0b101], 0xff0000, 0xffcccc);
 
 pub struct InitPage {
     current_mode: AppId,
@@ -48,7 +51,7 @@ impl InitPage {
     }
 
     pub fn set_current_mode(&mut self, app: AppId) {
-        if matches!(app, AppId::Performance | AppId::Programmer | AppId::Daw) {
+        if !matches!(app, AppId::Boot | AppId::Setup | AppId::PaletteEditor) {
             self.current_mode = app;
             self.selected_mode = None;
         }
@@ -62,40 +65,32 @@ impl InitPage {
         self.requested_app_switch.take()
     }
 
-    fn active_mode(&self) -> AppId {
+    pub(super) fn active_mode(&self) -> AppId {
         self.selected_mode.unwrap_or(self.current_mode)
     }
 
-    fn draw_mode_selector(&self) {
-        let mode = self.active_mode();
-        led::set(
-            DAW_BUTTON,
-            if mode == AppId::Daw {
-                0x00ff00
-            } else {
-                0x004000
-            },
-        );
-
-        led::set(
-            PERFORMANCE_BUTTON,
-            if mode == AppId::Performance {
-                0x4000ff
-            } else {
-                0x100040
-            },
-        );
-
-        led::set(
-            PROGRAMMER_BUTTON,
-            if mode == AppId::Programmer {
-                0xff4000
-            } else {
-                0x401000
-            },
-        );
+    fn mode_for_button(index: u8) -> Option<AppId> {
+        MODES.iter().find(|m| m.0 == index).map(|m| m.1)
     }
 
+    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    fn draw_mode_selector(&self) {
+        let mode = self.active_mode();
+        #[cfg(feature = "app-config")]
+        led::set_raw(
+            super::SHIFT,
+            if super::page_config::ConfigPage::available(mode) {
+                0x181818
+            } else {
+                0
+            },
+        );
+        for &(pad, app, selected, idle) in MODES {
+            led::set(pad, if app == mode { selected } else { idle });
+        }
+    }
+
+    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
     fn draw_palette_selector(&self) {
         #[cfg(feature = "rgb-color")]
         {
@@ -187,19 +182,13 @@ impl Page for InitPage {
             return;
         }
 
+        if let Some(mode) = Self::mode_for_button(event.index) {
+            self.selected_mode = Some(mode);
+            self.draw_mode_selector();
+            return;
+        }
+
         match event.index {
-            DAW_BUTTON => {
-                self.selected_mode = Some(AppId::Daw);
-                self.draw_mode_selector();
-            }
-            PERFORMANCE_BUTTON => {
-                self.selected_mode = Some(AppId::Performance);
-                self.draw_mode_selector();
-            }
-            PROGRAMMER_BUTTON => {
-                self.selected_mode = Some(AppId::Programmer);
-                self.draw_mode_selector();
-            }
             #[cfg(feature = "rgb-color")]
             15..=18 => self.set_palette(event.index - SYSTEM_PALETTE_START),
             #[cfg(feature = "rgb-color")]

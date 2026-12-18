@@ -59,6 +59,8 @@ impl Light {
 }
 
 pub struct DawApp {
+    #[cfg(feature = "launchpad-x")]
+    note: super::note::NoteApp,
     enabled: bool,
     legacy_live: bool,
     legacy_return_app: Option<AppId>,
@@ -77,6 +79,8 @@ pub struct DawApp {
 impl DawApp {
     pub const fn new() -> Self {
         Self {
+            #[cfg(feature = "launchpad-x")]
+            note: super::note::NoteApp::new(),
             enabled: false,
             legacy_live: false,
             legacy_return_app: None,
@@ -131,6 +135,10 @@ impl DawApp {
 
     #[cfg_attr(feature = "launchpad-mk2", inline(never))]
     fn release_all(&mut self) {
+        #[cfg(feature = "launchpad-x")]
+        if self.visible && self.page == Page::Note {
+            self.note.on_exit();
+        }
         for index in 0..128 {
             if self.held[index] {
                 self.send(index as u8, 0);
@@ -144,6 +152,10 @@ impl DawApp {
             return;
         }
 
+        #[cfg(feature = "launchpad-x")]
+        if self.visible && self.page == Page::Note {
+            self.note.on_exit();
+        }
         for index in 0..128 {
             if self.held[index]
                 && profile::page_button(MODEL, index as u8).is_none()
@@ -663,6 +675,10 @@ impl DawApp {
             return;
         }
         if let Some(page) = profile::page_button(MODEL, index) {
+            // The instrument owns its button, including the settings pulse.
+            if MODEL == Model::X && page == Page::Note && self.page == page {
+                return;
+            }
             if page == Page::Session && !self.enabled {
                 led::set_raw(index, 0);
             } else if page == Page::Session && self.session_colours[0] != 0 {
@@ -720,7 +736,7 @@ impl DawApp {
             led::daw_raw(index, rgb, None, false);
         }
     }
-    fn render(&self) {
+    fn render(&mut self) {
         if !self.visible {
             return;
         }
@@ -729,6 +745,10 @@ impl DawApp {
             self.render_index(i);
         }
         self.render_faders();
+        #[cfg(feature = "launchpad-x")]
+        if self.page == Page::Note {
+            self.note.on_enter();
+        }
     }
 }
 
@@ -753,6 +773,17 @@ impl App for DawApp {
             return;
         }
 
+        #[cfg(feature = "launchpad-x")]
+        if self.page == Page::Note {
+            if is_grid(index) || (91..=94).contains(&index) {
+                self.note.on_surface(event);
+                return;
+            }
+            if !event.pressed && profile::page_button(MODEL, index) == Some(Page::Note) {
+                self.note.on_surface(event);
+            }
+        }
+
         if !event.pressed {
             if self.held[index as usize] {
                 self.send(index, 0);
@@ -775,7 +806,10 @@ impl App for DawApp {
             if self.page != page {
                 self.select_page(page);
             }
-
+            #[cfg(feature = "launchpad-x")]
+            if page == Page::Note {
+                self.note.on_surface(event);
+            }
             return;
         }
 
@@ -829,10 +863,22 @@ impl App for DawApp {
     }
 
     fn on_midi(&mut self, event: MidiEvent) {
+        // LPX Programmer's Reference, MIDI interfaces: Live navigation uses
+        // DAW, while the instrument uses the regular MIDI port.
+        #[cfg(feature = "launchpad-x")]
+        if self.page == Page::Note && event.port == MidiPort::Midi {
+            self.note.on_midi(event);
+            return;
+        }
         self.receive_midi(event);
     }
 
     fn on_aftertouch(&mut self, event: AftertouchEvent) {
+        #[cfg(feature = "launchpad-x")]
+        if self.page == Page::Note {
+            self.note.on_aftertouch(event);
+            return;
+        }
         if self.page != Page::Session
             || self.bank.is_some()
             || !is_grid(event.index)
@@ -854,6 +900,11 @@ impl App for DawApp {
             return;
         }
 
+        #[cfg(feature = "launchpad-x")]
+        if self.page == Page::Note {
+            self.note.on_tick();
+            return;
+        }
         let Some(bank) = self.bank else {
             return;
         };

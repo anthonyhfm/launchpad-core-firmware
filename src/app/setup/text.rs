@@ -11,6 +11,21 @@ pub(crate) struct Text {
 }
 
 impl Text {
+    // C and F occupy the first five columns of both CFW and CFG.
+    pub(super) const fn cf_title(last: [u8; 4], primary: u32, secondary: u32) -> Self {
+        Self::new(
+            [
+                0b11111_000 | last[0],
+                0b10100_000 | last[1],
+                0b10110_000 | last[2],
+                0b11100_000 | last[3],
+            ],
+            0b11_000_111,
+            primary,
+            secondary,
+        )
+    }
+
     pub const fn new(
         line_mask: [u8; 4],
         color_mask: u8,

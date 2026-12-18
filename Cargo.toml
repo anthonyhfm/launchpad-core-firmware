@@ -62,12 +62,16 @@ stm32-metapac = { version = "21.0.0", optional = true }
 default = []
 no-setup-btn = []
 pressure-sensitive = []
+melodic = []
+compact-note = ["melodic"]
+app-config = ["melodic"]
 rgb-color = []
 pad-trigger-threshold = []
 
 launchpad-x = [
   "no-setup-btn",
   "pressure-sensitive",
+  "melodic",
   "pad-trigger-threshold",
   "rgb-color",
   "dep:critical-section",
@@ -87,6 +91,7 @@ launchpad-x = [
 ]
 
 launchpad-mini-mk3 = [
+  "compact-note",
   "no-setup-btn",
   "rgb-color",
   "dep:critical-section",
@@ -106,6 +111,7 @@ launchpad-mini-mk3 = [
 ]
 
 launchpad-mk2 = [
+  "compact-note",
   "no-setup-btn",
   "rgb-color",
   "dep:critical-section",
@@ -126,6 +132,7 @@ launchpad-mk2 = [
 
 launchpad-pro = [
   "pressure-sensitive",
+  "app-config",
   "pad-trigger-threshold",
   "rgb-color",
   "dep:critical-section",
@@ -146,6 +153,7 @@ launchpad-pro = [
 
 launchpad-pro-mk3 = [
   "pressure-sensitive",
+  "app-config",
   "pad-trigger-threshold",
   "rgb-color",
   "dep:critical-section",
@@ -178,6 +186,7 @@ launchpad-mini-mk1 = [
 ]
 
 launchpad-s-and-mini-common = [
+  "compact-note",
   "no-setup-btn",
   "dep:stm32-metapac",
   "stm32-metapac/stm32f103c8",

@@ -6,6 +6,8 @@ pub mod boot;
 pub mod daw;
 pub mod events;
 pub mod host;
+#[cfg(feature = "melodic")]
+mod note;
 pub mod palette_editor;
 pub mod performance;
 pub mod programmer;
@@ -23,6 +25,10 @@ pub enum AppId {
     Setup,
     Performance,
     Programmer,
+    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    Note,
+    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    Scale,
     Daw,
     PaletteEditor,
 }

@@ -2,6 +2,8 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
 pub mod page;
+#[cfg(feature = "app-config")]
+mod page_config;
 pub mod page_init;
 pub mod page_leds;
 
@@ -18,6 +20,7 @@ use crate::app::events::{AftertouchEvent, MidiEvent, SurfaceEvent};
 use crate::app::setup::page::{Page, PageId};
 use crate::app::setup::page_init::InitPage;
 use crate::app::setup::page_leds::LedsPage;
+#[cfg(not(feature = "launchpad-pro-mk3"))]
 use crate::driver;
 use crate::sys::led;
 use crate::sys::settings;
@@ -27,7 +30,16 @@ use crate::app::setup::page_aftertouch::AftertouchPage;
 #[cfg(feature = "pressure-sensitive")]
 use crate::app::setup::page_velocity::VelocityPage;
 
+#[cfg(feature = "app-config")]
+const SHIFT: u8 = if cfg!(feature = "launchpad-pro-mk3") {
+    90
+} else {
+    80
+};
+
 pub struct SetupApp {
+    #[cfg(feature = "app-config")]
+    pub(super) config: page_config::ConfigPage,
     page: PageId,
     init_page: InitPage,
     leds_page: LedsPage,
@@ -40,6 +52,8 @@ pub struct SetupApp {
 impl SetupApp {
     pub const fn new() -> Self {
         Self {
+            #[cfg(feature = "app-config")]
+            config: page_config::ConfigPage::new(),
             page: PageId::Init,
             init_page: InitPage::new(),
             leds_page: LedsPage::new(),
@@ -54,6 +68,8 @@ impl SetupApp {
     fn enter_page(&mut self) {
         match self.page {
             PageId::Init => self.init_page.on_enter(),
+            #[cfg(feature = "app-config")]
+            PageId::Config => self.config.on_enter(),
             PageId::Leds => self.leds_page.on_enter(),
             #[cfg(feature = "pressure-sensitive")]
             PageId::Velocity => self.velocity_page.on_enter(),
@@ -74,9 +90,11 @@ impl SetupApp {
         }
     }
 
-    fn render_page_tabs() {
+    fn render_page_tabs(&self) {
         // Init and Leds are always present
         led::set_raw(89, 0x101014);
+        // On Pro MK3 this is Shift, which belongs to the active mode.
+        #[cfg(not(feature = "launchpad-pro-mk3"))]
         led::set_raw(
             90,
             if driver::highspeed_leds_enabled() {
@@ -100,7 +118,7 @@ impl SetupApp {
     /// Redraws the current page.
     fn redraw_current_page(&mut self) {
         led::clear();
-        Self::render_page_tabs();
+        self.render_page_tabs();
         self.enter_page();
     }
 
@@ -117,17 +135,24 @@ impl SetupApp {
 
 impl App for SetupApp {
     fn on_enter(&mut self) {
-        Self::render_page_tabs();
+        self.render_page_tabs();
         self.enter_page();
     }
 
-    fn on_exit(&mut self) {}
+    fn on_exit(&mut self) {
+        #[cfg(feature = "app-config")]
+        if self.page == PageId::Config {
+            self.page = PageId::Init;
+        }
+    }
 
     fn on_surface(&mut self, event: SurfaceEvent) {
         // `event.index` here has already been translated for the current
         // rotation (main grid only). Edge buttons are handled in
         // `on_surface_raw` below since they never rotate in setup.
         match self.page {
+            #[cfg(feature = "app-config")]
+            PageId::Config => self.config.on_surface(event),
             PageId::Init => self.init_page.on_surface(event),
             PageId::Leds => self.leds_page.on_surface(event),
             #[cfg(feature = "pressure-sensitive")]
@@ -138,6 +163,26 @@ impl App for SetupApp {
     }
 
     fn on_surface_raw(&mut self, event: SurfaceEvent) {
+        #[cfg(feature = "app-config")]
+        if self.page == PageId::Config {
+            if event.index == SHIFT && !event.pressed {
+                self.page = PageId::Init;
+                self.redraw_current_page();
+            }
+            return;
+        }
+
+        #[cfg(feature = "app-config")]
+        if self.page == PageId::Init
+            && event.index == SHIFT
+            && event.pressed
+            && self.config.select(self.init_page.active_mode())
+        {
+            self.page = PageId::Config;
+            self.redraw_current_page();
+            return;
+        }
+
         if event.index % 10 == 9 && event.pressed {
             let Some(page) = Self::page_for_button(event.index) else {
                 return;

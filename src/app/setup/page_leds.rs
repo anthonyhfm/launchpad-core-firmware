@@ -55,7 +55,13 @@ impl LedsPage {
     }
 
     #[cfg(feature = "launchpad-pro-mk3")]
-    fn draw_mirror_toggle(&self) {
+    pub(super) fn toggle_mirror() {
+        settings::update(|s| s.mirror_enabled ^= 1);
+        Self::draw_mirror_toggle();
+    }
+
+    #[cfg(feature = "launchpad-pro-mk3")]
+    pub(super) fn draw_mirror_toggle() {
         let mirror_enabled = settings::with(|s| s.mirror_enabled);
         led::set(
             11,
@@ -136,17 +142,14 @@ impl Page for LedsPage {
         TITLE.draw();
         self.draw_brightness_selector();
         #[cfg(feature = "launchpad-pro-mk3")]
-        self.draw_mirror_toggle();
+        Self::draw_mirror_toggle();
         self.draw_rotation_selector();
     }
 
     fn on_surface(&mut self, event: SurfaceEvent) {
         #[cfg(feature = "launchpad-pro-mk3")]
         if event.pressed && event.index == 11 {
-            settings::update(|s| {
-                s.mirror_enabled = if s.mirror_enabled != 0 { 0 } else { 1 };
-            });
-            self.draw_mirror_toggle();
+            Self::toggle_mirror();
             return;
         }
 

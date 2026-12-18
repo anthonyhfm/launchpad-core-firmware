@@ -27,6 +27,8 @@ pub struct AppHost {
     boot: BootApp,
     setup: SetupApp,
     performance: PerformanceApp,
+    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    note: super::note::NoteApp,
     programmer: ProgrammerApp,
     daw: DawApp,
     pending_host_switch: Option<AppId>,
@@ -48,6 +50,8 @@ impl AppHost {
             boot: BootApp::new(),
             setup: SetupApp::new(),
             performance: PerformanceApp::new(),
+            #[cfg(any(feature = "app-config", feature = "compact-note"))]
+            note: super::note::NoteApp::new(),
             programmer: ProgrammerApp::new(),
             daw: DawApp::new(),
             pending_host_switch: None,
@@ -66,6 +70,8 @@ impl AppHost {
 
     fn active_app_mut(&mut self) -> &mut dyn App {
         match self.current {
+            #[cfg(any(feature = "app-config", feature = "compact-note"))]
+            AppId::Note | AppId::Scale => &mut self.note,
             AppId::Boot => &mut self.boot,
             AppId::Setup => &mut self.setup,
             AppId::Performance => &mut self.performance,
@@ -75,8 +81,16 @@ impl AppHost {
         }
     }
 
-    pub fn init(&mut self) {
+    fn enter_current(&mut self) {
+        #[cfg(any(feature = "app-config", feature = "compact-note"))]
+        {
+            self.note.scale_only = self.current == AppId::Scale;
+        }
         self.active_app_mut().on_enter();
+    }
+
+    pub fn init(&mut self) {
+        self.enter_current();
         self.apply_requested_app_switch();
     }
 
@@ -90,6 +104,10 @@ impl AppHost {
             self.previous_app = self.current;
         }
 
+        #[cfg(feature = "app-config")]
+        if self.current == AppId::Setup {
+            self.note.config = self.setup.config.note;
+        }
         self.active_app_mut().on_exit();
 
         self.current = app;
@@ -98,9 +116,13 @@ impl AppHost {
 
         if app == AppId::Setup {
             self.setup.set_current_mode(self.previous_app);
+            #[cfg(feature = "app-config")]
+            {
+                self.setup.config.note = self.note.config;
+            }
         }
 
-        self.active_app_mut().on_enter();
+        self.enter_current();
     }
 
     #[inline(never)]
@@ -129,6 +151,10 @@ impl AppHost {
 
     // DAW follows physical labels; Setup rotates only its main grid.
     fn to_canonical_index(&self, raw_index: u8) -> u8 {
+        #[cfg(any(feature = "app-config", feature = "compact-note"))]
+        if matches!(self.current, AppId::Note | AppId::Scale) {
+            return rotation::to_canonical_grid_only(raw_index);
+        }
         if self.current == AppId::Daw {
             raw_index
         } else if self.current == AppId::Setup {
@@ -149,6 +175,8 @@ impl AppHost {
         }
 
         if self.current == AppId::Daw {
+            #[cfg(feature = "launchpad-x")]
+            self.daw.on_midi(event);
             return;
         }
 
@@ -224,6 +252,14 @@ impl AppHost {
             } else {
                 app
             };
+            // Keep the instrument editor open when its layout toggle is pressed.
+            #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
+            if matches!(self.current, AppId::Note | AppId::Scale)
+                && matches!(app, AppId::Note | AppId::Scale)
+            {
+                self.current = app;
+                return;
+            }
             self.switch(app);
         }
     }
