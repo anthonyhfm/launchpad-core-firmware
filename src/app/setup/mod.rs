@@ -4,7 +4,6 @@
 pub mod page;
 #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
 #[cfg_attr(feature = "mk2-live-config", path = "page_live.rs")]
-#[cfg_attr(feature = "launchpad-pro-mk3", path = "page_mirror.rs")]
 mod page_config;
 pub mod page_init;
 pub mod page_leds;
@@ -35,8 +34,6 @@ use crate::app::setup::page_velocity::VelocityPage;
 #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
 const SHIFT: u8 = if cfg!(feature = "mk2-live-config") {
     98
-} else if cfg!(feature = "launchpad-pro-mk3") {
-    90
 } else {
     80
 };
@@ -97,7 +94,7 @@ impl SetupApp {
     fn render_page_tabs(&self) {
         // Init and Leds are always present
         led::set_raw(89, 0x101014);
-        // On Pro MK3 this is Shift, which belongs to the active mode.
+        // Button 90 is Shift on the Pro MK3.
         #[cfg(not(feature = "launchpad-pro-mk3"))]
         led::set_raw(
             90,

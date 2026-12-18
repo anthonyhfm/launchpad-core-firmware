@@ -157,7 +157,7 @@ launchpad-pro = [
 
 launchpad-pro-mk3 = [
   "pressure-sensitive",
-  "app-config",
+  "melodic",
   "pad-trigger-threshold",
   "rgb-color",
   "dep:critical-section",

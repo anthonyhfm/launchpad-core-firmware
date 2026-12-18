@@ -37,20 +37,20 @@ pub enum AppId {
 #[path = "../src/app"]
 mod app {
     pub(crate) use super::events::SurfaceEvent;
-    #[cfg(any(feature = "app-config", feature = "launchpad-x"))]
+    #[cfg(any(feature = "launchpad-pro", feature = "launchpad-pro-mk3", feature = "launchpad-x"))]
     pub(crate) use super::note;
     #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2", feature = "launchpad-pro-mk3"))]
     pub(crate) use super::{AftertouchEvent, App, MidiEvent, performance};
     pub use super::{AppId, apptrait, events};
     #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2", feature = "launchpad-pro-mk3"))]
     pub mod daw;
-    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    #[cfg(not(feature = "launchpad-x"))]
     pub mod setup;
-    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    #[cfg(not(feature = "launchpad-x"))]
     pub mod palette_editor {
         pub fn ensure_custom_palette_has_template(_: u8) {}
     }
-    #[cfg(feature = "app-config")]
+    #[cfg(any(feature = "launchpad-pro", feature = "launchpad-pro-mk3"))]
     #[path = "../../tests/note/setup.rs"]
     mod setup_tests;
 }
@@ -60,7 +60,7 @@ mod utils {
 #[path = "../src/sys/rotation.rs"]
 pub mod rotation;
 mod sys {
-    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    #[cfg(not(feature = "launchpad-x"))]
     pub use super::rotation;
     pub use super::{led, midi, settings};
 }

@@ -33,6 +33,7 @@ fn tap(s: &mut SetupApp, p: u8) {
     input(s, p, false);
 }
 
+#[cfg(feature = "launchpad-pro")]
 fn open(s: &mut SetupApp, p: u8) {
     tap(s, p);
     assert_ne!(color(SHIFT as usize), 0);
@@ -143,13 +144,23 @@ fn note_options_survive_setup_exit_and_apply_to_the_instrument() {
 
 #[cfg(feature = "launchpad-pro-mk3")]
 #[test]
-fn performance_mirror_has_its_own_page() {
+fn performance_mirror_is_only_on_the_led_page() {
     let mut s = init();
-    open(&mut s, 11);
-    assert_eq!(color(45), 0);
+    tap(&mut s, 11);
+    assert_eq!(color(90), 0);
+    input(&mut s, SHIFT, true);
+    assert_eq!(color(11), 0x4000ff);
+    assert_eq!(color(90), 0);
+    input(&mut s, SHIFT, false);
+
+    tap(&mut s, 79);
+    assert_eq!(color(11), 0xff1010);
     tap(&mut s, 11);
     assert_eq!(settings::get().mirror_enabled, 1);
-    input(&mut s, SHIFT, false);
+    assert_eq!(color(11), 0x10ff10);
+    tap(&mut s, 11);
+    assert_eq!(settings::get().mirror_enabled, 0);
+    assert_eq!(color(11), 0xff1010);
     assert_eq!(s.finish_setup(), Some(AppId::Performance));
 }
 
