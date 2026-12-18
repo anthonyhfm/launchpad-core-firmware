@@ -12,7 +12,7 @@ pub mod events;
 pub mod layout;
 #[path = "../src/sys/midi.rs"]
 pub mod midi;
-#[path = "../src/app/note.rs"]
+#[path = "../src/app/note/mod.rs"]
 mod note;
 #[path = "../src/app/performance/mod.rs"]
 mod performance;
@@ -37,10 +37,10 @@ mod app {
     pub(crate) use super::events::SurfaceEvent;
     #[cfg(any(feature = "app-config", feature = "launchpad-x"))]
     pub(crate) use super::note;
-    #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2"))]
+    #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2", feature = "launchpad-pro-mk3"))]
     pub(crate) use super::{AftertouchEvent, App, MidiEvent, performance};
     pub use super::{AppId, apptrait, events};
-    #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2"))]
+    #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2", feature = "launchpad-pro-mk3"))]
     pub mod daw;
     #[cfg(any(feature = "app-config", feature = "compact-note"))]
     pub mod setup;
@@ -84,7 +84,7 @@ mod driver {
     }
     pub fn set_brightness(_: u8) {}
     pub fn send_midi(port: MidiPort, data: &[u8]) {
-        #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2"))]
+        #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2", feature = "launchpad-pro-mk3"))]
         if port == MidiPort::Daw {
             DAW.with_borrow_mut(|tx| tx.push(data.to_vec()));
             return;
@@ -393,3 +393,7 @@ mod compact;
 #[cfg(feature = "launchpad-mk2")]
 #[path = "note/mk2.rs"]
 mod mk2;
+
+#[cfg(feature = "launchpad-pro-mk3")]
+#[path = "note/pro_mk3.rs"]
+mod pro_mk3;

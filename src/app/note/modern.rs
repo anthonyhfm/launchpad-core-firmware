@@ -2,13 +2,6 @@
 
 use super::*;
 
-// Launchpad X User Guide v2, pp. 18–21. In display order, left to
-// right on row 4, then row 3. Reuse interval sets, not Pro pad numbers.
-const PRESETS: [usize; 16] = [
-    24, 25, 26, 27, 28, 29, 30, 31, // Natural minor through bebop Dorian
-    16, 17, 18, 19, 20, 21, 22, 15, // Blues through Hirajoshi
-];
-const PIANO: [u8; 12] = [51, 62, 52, 63, 53, 54, 65, 55, 66, 56, 67, 57];
 // LPX 351 palette 28 for Note, 113 for selected options, 52 for the editor tonic.
 const NOTE: u32 = 0x4fff5f;
 const SELECTED: u32 = 0xdfdf6f;
@@ -25,16 +18,21 @@ fn choice(pad: u8) -> usize {
 }
 
 impl NoteApp {
-    pub(super) fn x_intervals(&self) -> &'static [u8] {
-        if self.scale == 13 {
-            // LPX 351 highlights F and F# in C Todi.
-            return &[0, 1, 3, 5, 6, 7, 11];
-        }
-        pro::SCALES[PRESETS[self.scale]]
-    }
+    pub(super) const ROOT: u32 = if cfg!(feature = "launchpad-s-and-mini-common") {
+        0xff0000
+    } else {
+        0xdf1fff
+    };
+    pub(super) const IN_SCALE: u32 = if cfg!(feature = "launchpad-s-and-mini-common") {
+        0xff9000
+    } else {
+        0x4fbfff
+    };
+    pub(super) const ACTIVE: u32 = 0x00ff00;
+    pub(super) const INVALID: u32 = 0;
 
-    pub(super) fn x_step(&self, i: usize, len: usize) -> Option<usize> {
-        let width = self.x_width[self.scale_only as usize];
+    pub(super) fn step(&self, i: usize, len: usize) -> Option<usize> {
+        let width = self.width[self.scale_only as usize];
         let stride = if width != SEQUENTIAL {
             width as usize
         } else if self.scale_only {
@@ -49,7 +47,7 @@ impl NoteApp {
         Some(i / 8 * stride + i % 8)
     }
 
-    pub(super) fn x_controls(&self) {
+    pub(super) fn controls(&self) {
         // LPX 351's non-linear 16-step blends, palette 36 → 49 and 94 → 95.
         const OCTAVE: [u32; 16] = [
             0x4ebefe, 0x489afe, 0x4276fe, 0x3e5efe, 0x3746ee, 0x353aee, 0x362ffe, 0x3529fe,
@@ -60,10 +58,10 @@ impl NoteApp {
             0xe5057c, 0xe60477, 0xda0372, 0xdc026d, 0xee0168, 0xf20165, 0xf80063, 0xfe0061,
         ];
         let octave = self.octave - 3;
-        let mut arrows = [BLUE, BLUE, ROOT, ROOT];
+        let mut arrows = [Self::IN_SCALE, Self::IN_SCALE, Self::ROOT, Self::ROOT];
         if octave != 0 {
             // The upward gradient depends on the span of the current layout.
-            let span = self.x_span();
+            let span = self.span();
             let range = if octave < 0 {
                 4
             } else {
@@ -92,9 +90,9 @@ impl NoteApp {
         }
     }
 
-    fn x_span(&self) -> i16 {
-        let intervals = self.intervals();
-        let width = self.x_width[self.scale_only as usize];
+    fn span(&self) -> i16 {
+        let intervals = PRESETS[self.scale];
+        let width = self.width[self.scale_only as usize];
         if !self.scale_only {
             return if width == SEQUENTIAL {
                 64
@@ -112,12 +110,15 @@ impl NoteApp {
         12 * (steps / len) as i16 + intervals[steps % len] as i16
     }
 
-    pub(super) fn x_settings(&self) {
+    pub(super) fn draw_menu(&self) {
+        // Pro MK3 User Guide 6.4, shared Note and Chord settings.
         led::pulse_raw(BUTTONS[0], NOTE);
+        #[cfg(feature = "launchpad-pro-mk3")]
+        led::pulse_raw(95, NOTE);
         for &button in &BUTTONS[1..] {
             led::set_raw(button, 0);
         }
-        let width = self.x_width[self.scale_only as usize];
+        let width = self.width[self.scale_only as usize];
         for i in 0..64 {
             let p = index(i);
             let color = match p {
@@ -133,7 +134,11 @@ impl NoteApp {
                 }
                 31..=38 | 41..=48 => {
                     if choice(p) == self.scale {
-                        SELECTED
+                        if cfg!(feature = "launchpad-pro-mk3") {
+                            0xffffff
+                        } else {
+                            SELECTED
+                        }
                     } else {
                         0x002f3f
                     }
@@ -157,24 +162,13 @@ impl NoteApp {
         }
     }
 
-    pub(super) fn x_configure(&mut self, p: u8) {
+    pub(super) fn configure(&mut self, p: u8) {
         match p {
-            81..=85 => self.x_width[self.scale_only as usize] = p - 80,
-            88 => {
-                self.scale_only = !self.scale_only;
-                #[cfg(feature = "compact-note")]
-                {
-                    self.requested = Some(if self.scale_only {
-                        AppId::Scale
-                    } else {
-                        AppId::Note
-                    });
-                }
-            }
+            81..=85 => self.width[self.scale_only as usize] = p - 80,
+            88 => self.toggle_scale(),
             31..=38 | 41..=48 => self.scale = choice(p),
             11..=18 | 21..=28 => {
-                self.config.channel = choice(p) as u8;
-                self.remote.fill(0);
+                self.set_channel(choice(p));
             }
             _ => {
                 let Some(k) = PIANO.iter().position(|&k| k == p) else {
@@ -186,6 +180,6 @@ impl NoteApp {
                 }
             }
         }
-        self.x_settings();
+        self.draw_menu();
     }
 }

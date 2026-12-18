@@ -27,7 +27,7 @@ pub struct AppHost {
     boot: BootApp,
     setup: SetupApp,
     performance: PerformanceApp,
-    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
     note: super::note::NoteApp,
     programmer: ProgrammerApp,
     daw: DawApp,
@@ -50,7 +50,7 @@ impl AppHost {
             boot: BootApp::new(),
             setup: SetupApp::new(),
             performance: PerformanceApp::new(),
-            #[cfg(any(feature = "app-config", feature = "compact-note"))]
+            #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
             note: super::note::NoteApp::new(),
             programmer: ProgrammerApp::new(),
             daw: DawApp::new(),
@@ -70,7 +70,7 @@ impl AppHost {
 
     fn active_app_mut(&mut self) -> &mut dyn App {
         match self.current {
-            #[cfg(any(feature = "app-config", feature = "compact-note"))]
+            #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
             AppId::Note | AppId::Scale => &mut self.note,
             AppId::Boot => &mut self.boot,
             AppId::Setup => &mut self.setup,
@@ -82,7 +82,7 @@ impl AppHost {
     }
 
     fn enter_current(&mut self) {
-        #[cfg(any(feature = "app-config", feature = "compact-note"))]
+        #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
         {
             self.note.scale_only = self.current == AppId::Scale;
         }
@@ -104,7 +104,7 @@ impl AppHost {
             self.previous_app = self.current;
         }
 
-        #[cfg(feature = "app-config")]
+        #[cfg(feature = "launchpad-pro")]
         if self.current == AppId::Setup {
             self.note.config = self.setup.config.note;
         }
@@ -116,7 +116,7 @@ impl AppHost {
 
         if app == AppId::Setup {
             self.setup.set_current_mode(self.previous_app);
-            #[cfg(feature = "app-config")]
+            #[cfg(feature = "launchpad-pro")]
             {
                 self.setup.config.note = self.note.config;
             }
@@ -151,7 +151,7 @@ impl AppHost {
 
     // DAW follows physical labels; Setup rotates only its main grid.
     fn to_canonical_index(&self, raw_index: u8) -> u8 {
-        #[cfg(any(feature = "app-config", feature = "compact-note"))]
+        #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
         if matches!(self.current, AppId::Note | AppId::Scale) {
             return rotation::to_canonical_grid_only(raw_index);
         }
@@ -175,7 +175,7 @@ impl AppHost {
         }
 
         if self.current == AppId::Daw {
-            #[cfg(feature = "launchpad-x")]
+            #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
             self.daw.on_midi(event);
             return;
         }

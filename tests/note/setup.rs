@@ -38,12 +38,13 @@ fn open(s: &mut SetupApp, p: u8) {
     input(s, SHIFT, true);
 }
 
+#[cfg(feature = "launchpad-pro")]
 #[test]
 fn shift_is_available_only_for_configurable_modes() {
     let mut s = init();
     for p in [21, 13, 22, 12, 11] {
         tap(&mut s, p);
-        let supported = p == 21 || p == 22 || (p == 11 && cfg!(feature = "launchpad-pro-mk3"));
+        let supported = p == 21 || p == 22;
         assert_eq!(color(SHIFT as usize) != 0, supported);
         input(&mut s, SHIFT, true);
         if !supported {
@@ -56,6 +57,7 @@ fn shift_is_available_only_for_configurable_modes() {
     }
 }
 
+#[cfg(feature = "launchpad-pro")]
 #[test]
 fn cfg_shares_cf_and_lights_exact_g_pads() {
     let mut s = init();
@@ -80,6 +82,7 @@ fn cfg_shares_cf_and_lights_exact_g_pads() {
     assert_eq!(color(21), 0x0080ff);
 }
 
+#[cfg(feature = "launchpad-pro")]
 #[test]
 fn cfg_only_while_held_isolates_palettes_and_keeps_selected_mode() {
     let mut s = init();
@@ -147,4 +150,17 @@ fn performance_mirror_has_its_own_page() {
     assert_eq!(settings::get().mirror_enabled, 1);
     input(&mut s, SHIFT, false);
     assert_eq!(s.finish_setup(), Some(AppId::Performance));
+}
+
+#[cfg(feature = "launchpad-pro-mk3")]
+#[test]
+fn live_replaces_standalone_note_and_scale() {
+    let mut s = init();
+    tap(&mut s, 12);
+    assert_eq!(color(90), 0);
+    for p in [21, 22] {
+        assert_eq!(color(p), 0);
+        tap(&mut s, p as u8);
+    }
+    assert_eq!(s.finish_setup(), Some(AppId::Daw));
 }

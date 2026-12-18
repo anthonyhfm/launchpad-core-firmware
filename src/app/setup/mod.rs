@@ -4,6 +4,7 @@
 pub mod page;
 #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
 #[cfg_attr(feature = "mk2-live-config", path = "page_live.rs")]
+#[cfg_attr(feature = "launchpad-pro-mk3", path = "page_mirror.rs")]
 mod page_config;
 pub mod page_init;
 pub mod page_leds;

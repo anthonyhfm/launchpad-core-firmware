@@ -25,9 +25,9 @@ pub enum AppId {
     Setup,
     Performance,
     Programmer,
-    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
     Note,
-    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
     Scale,
     Daw,
     PaletteEditor,

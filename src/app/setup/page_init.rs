@@ -15,9 +15,9 @@ pub(super) const MODES: &[(u8, AppId, u32, u32)] = &[
     (11, AppId::Performance, 0x4000ff, 0x100040),
     (12, AppId::Daw, 0x00ff00, 0x004000),
     (13, AppId::Programmer, 0xff4000, 0x401000),
-    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
     (21, AppId::Note, 0x0080ff, 0x002040),
-    #[cfg(any(feature = "app-config", feature = "compact-note"))]
+    #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
     (22, AppId::Scale, 0xff0080, 0x400020),
 ];
 

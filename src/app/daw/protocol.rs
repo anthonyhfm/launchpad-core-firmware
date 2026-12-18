@@ -253,7 +253,7 @@ fn lights_valid(mut p: &[u8], max: usize) -> bool {
 fn valid_layout(model: Model, layout: u8, page: u8) -> bool {
     match model {
         Model::ProMk3 => match layout {
-            0 | 2 | 4 | 0x11 => page == 0,
+            0 | 2 | 4 | 5 | 0x11 => page == 0,
             1 | 7 | 0x0d => page < 4,
             3 => page < 8,
             _ => false,

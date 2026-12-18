@@ -18,8 +18,6 @@ const TRANSLATE: u8 = 41;
 enum Target {
     Note,
     Scale,
-    #[cfg(feature = "launchpad-pro-mk3")]
-    Performance,
 }
 
 impl Target {
@@ -27,8 +25,6 @@ impl Target {
         match app {
             AppId::Note => Some(Self::Note),
             AppId::Scale => Some(Self::Scale),
-            #[cfg(feature = "launchpad-pro-mk3")]
-            AppId::Performance => Some(Self::Performance),
             _ => None,
         }
     }
@@ -80,9 +76,7 @@ impl ConfigPage {
 
     fn draw_options(&self) {
         match self.target {
-            #[cfg(feature = "launchpad-pro-mk3")]
-            Target::Performance => super::page_leds::LedsPage::draw_mirror_toggle(),
-            Target::Note if cfg!(feature = "launchpad-pro") => {
+            Target::Note => {
                 led::set(
                     TRANSLATE,
                     if self.note.translate {
@@ -92,7 +86,7 @@ impl ConfigPage {
                     },
                 );
             }
-            Target::Note | Target::Scale => {
+            Target::Scale => {
                 for (i, &pad) in STEPS.iter().enumerate() {
                     led::set(
                         pad,
@@ -114,8 +108,6 @@ impl Page for ConfigPage {
         Text::cf_title([0b111, 0b100, 0b101, 0b111], self.color, 0xffffff).draw();
         match self.target {
             Target::Note | Target::Scale => self.draw_channels(),
-            #[cfg(feature = "launchpad-pro-mk3")]
-            Target::Performance => {}
         }
         self.draw_options();
     }
@@ -125,18 +117,10 @@ impl Page for ConfigPage {
             return;
         }
         let pad = event.index;
-        #[cfg(feature = "launchpad-pro-mk3")]
-        if matches!(self.target, Target::Performance) {
-            if pad == 11 {
-                super::page_leds::LedsPage::toggle_mirror();
-            }
-            return;
-        }
-
         if let Some(ch) = CHANNELS.iter().position(|&p| p == pad) {
             self.note.channel = ch as u8;
             self.draw_channels();
-        } else if cfg!(feature = "launchpad-pro") && matches!(self.target, Target::Note) {
+        } else if matches!(self.target, Target::Note) {
             if pad == TRANSLATE {
                 self.note.translate = !self.note.translate;
                 self.draw_options();
