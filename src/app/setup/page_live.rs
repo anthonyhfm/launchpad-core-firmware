@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Anthony Hofmeister
 
-// CoreFW Live CFG. Match the MK2 bootloader's User rows (guide p. 4).
+// CoreFW Live CFG. Keep two rows clear between the title and the User channels.
 use super::{page::Page, text::Text};
 use crate::app::{AppId, SurfaceEvent, daw};
 use crate::sys::{led, settings};
@@ -19,7 +19,7 @@ impl ConfigPage {
     }
     #[inline(never)]
     fn draw_channels(&self) {
-        for (row, layout) in [(40, 1), (30, 2)] {
+        for (row, layout) in [(20, 1), (10, 2)] {
             let channel = daw::user_channel(layout) % 8 + 1;
             for x in 1..=8 {
                 led::set(
@@ -47,8 +47,8 @@ impl Page for ConfigPage {
             return;
         }
         let (user, ch) = match e.index {
-            46..=48 => (0, e.index - 41),
-            36..=38 => (1, e.index - 23),
+            26..=28 => (0, e.index - 21),
+            16..=18 => (1, e.index - 3),
             _ => return,
         };
         // A second press on an override returns that row to the bootloader setting.

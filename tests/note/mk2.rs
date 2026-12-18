@@ -178,10 +178,22 @@ fn mixer_config_is_live_only() {
         })
     };
     mixer(&mut s, true);
-    for p in [48, 37, 41, 35] {
+    for column in 1..=8 {
+        assert_eq!(color(40 + column), 0);
+        assert_eq!(color(30 + column), 0);
+        assert_ne!(color(20 + column), 0);
+        assert_ne!(color(10 + column), 0);
+    }
+    for p in [48, 37] {
+        tap(&mut s, p);
+    }
+    assert_eq!(settings::get().user_channels, [0, 0]);
+    for p in [28, 17, 21, 15] {
         tap(&mut s, p);
     }
     assert_eq!(settings::get().user_channels, [7, 14]);
+    assert_eq!(color(28), 0x0057ff);
+    assert_eq!(color(17), 0x0057ff);
     mixer(&mut s, false);
     assert_eq!(s.finish_setup(), Some(AppId::Daw));
     let mut a = start_live();
