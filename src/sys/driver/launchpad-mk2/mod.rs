@@ -10,15 +10,15 @@ pub mod usb;
 
 use crate::sys::driver::common::storage::Flash;
 
+use crate::app::{AppHost, AppId, SurfaceEvent};
+use crate::sys::driver;
+use crate::sys::settings;
 use embassy_executor::Spawner;
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::rcc::*;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Ticker};
-use crate::app::{AppHost, AppId, SurfaceEvent};
-use crate::sys::driver;
-use crate::sys::settings;
 use static_cell::StaticCell;
 
 const APP_VECTOR_TABLE: u32 = 0x0800_3400;
@@ -56,6 +56,7 @@ async fn main(spawner: Spawner) {
 
     embassy_stm32::interrupt::TIM4.set_priority(embassy_stm32::interrupt::Priority::P1);
 
+    load_boot_settings();
     init_usb_board();
 
     usb::init_event_queues();
@@ -138,4 +139,55 @@ fn init_usb_board() {
         cortex_m::asm::delay(720_000);
         core::ptr::write_volatile(GPIOA_BSRR, 1 << 10);
     }
+}
+
+// Bootloader's append-only settings page (MK2 171, 0x080036e8).
+static USER_CHANNELS: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0x0d05);
+pub fn user_channels() -> [u8; 2] {
+    USER_CHANNELS
+        .load(core::sync::atomic::Ordering::Relaxed)
+        .to_le_bytes()
+}
+static DEVICE_ID: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+pub fn device_id() -> u8 {
+    DEVICE_ID.load(core::sync::atomic::Ordering::Relaxed)
+}
+fn load_boot_settings() {
+    // Read only. An erased page selects User 1 channel 6 and User 2 channel 14.
+    let page = unsafe { core::slice::from_raw_parts(0x0800_fc00 as *const u32, 256) };
+    if let Some(record) = page.iter().take_while(|&&r| r != u32::MAX).last() {
+        let [id, a, b, _] = record.to_le_bytes();
+        if id < 16 {
+            DEVICE_ID.store(id, core::sync::atomic::Ordering::Relaxed);
+        }
+        let channels = [
+            if (5..=7).contains(&a) { a } else { 5 },
+            if (13..=15).contains(&b) { b } else { 13 },
+        ];
+        USER_CHANNELS.store(
+            u16::from_le_bytes(channels),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+    }
+}
+
+// MK2 171, 0x08003ccc. Set the boot request in BKP_DR1 and disconnect
+// the USB pull-up on PA10 before issuing SYSRESETREQ.
+pub fn enter_bootloader() -> ! {
+    unsafe {
+        let apb1 = 0x4002_101c as *mut u32;
+        let pwr = 0x4000_7000 as *mut u32;
+        let dr1 = 0x4000_6c04 as *mut u32;
+        apb1.write_volatile(apb1.read_volatile() | (3 << 27));
+        pwr.write_volatile(pwr.read_volatile() | (1 << 8));
+        dr1.write_volatile(dr1.read_volatile() | 1);
+        (0x4001_0810 as *mut u32).write_volatile(1 << 26);
+    }
+    cortex_m::asm::delay(4_800_000);
+    cortex_m::peripheral::SCB::sys_reset()
+}
+
+pub fn boot_revision() -> u32 {
+    // Version field read by MK2 171 at 0x0800568c.
+    unsafe { (0x0800_0130 as *const u32).read_volatile() }
 }

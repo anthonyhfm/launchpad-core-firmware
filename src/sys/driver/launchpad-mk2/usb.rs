@@ -18,5 +18,8 @@ pub const USB_CONFIG: UsbDeviceConfig = UsbDeviceConfig {
 };
 
 pub fn init() {
-    crate::sys::driver::common::usb::init(&USB_CONFIG);
+    static CONFIG: static_cell::StaticCell<UsbDeviceConfig> = static_cell::StaticCell::new();
+    let mut config = USB_CONFIG;
+    config.product_id += super::device_id() as u16;
+    crate::sys::driver::common::usb::init(CONFIG.init(config));
 }

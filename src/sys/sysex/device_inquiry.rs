@@ -37,14 +37,17 @@ pub fn execute(_app: AppId, _port: MidiPort, _data: &[u8]) -> bool {
     ))]
     if matches!(_data, [0xf0, 0x7e, _, 0x06, 0x01, 0xf7]) {
         let [family_lsb, family_msb] = FAMILY_CODE;
+        #[cfg(feature = "launchpad-mk2")]
+        let id = crate::driver::launchpad_mk2::device_id();
+        #[cfg(not(feature = "launchpad-mk2"))]
+        let id = 0;
+        if cfg!(feature = "launchpad-mk2") && _data[2] != 127 && _data[2] != id {
+            return false;
+        }
 
         let response = [
-            0xf0, 0x7e, 0x00, 0x06, 0x02, 0x00, 0x20, 0x29,
-            family_lsb, family_msb,
-            0x00, 0x00,
-            0x00,
-            0x09, 0x09, 0x09,
-            0xf7,
+            0xf0, 0x7e, id, 0x06, 0x02, 0x00, 0x20, 0x29, family_lsb, family_msb, 0x00, 0x00, 0x00,
+            0x09, 0x09, 0x09, 0xf7,
         ];
 
         crate::driver::send_midi(_port, &response);

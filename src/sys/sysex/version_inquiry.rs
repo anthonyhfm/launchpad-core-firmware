@@ -34,6 +34,28 @@ const fn parse_u8(s: &str) -> u8 {
 }
 
 pub fn execute(_app: AppId, port: MidiPort, data: &[u8]) -> bool {
+    // MK2 Programmer’s Reference v1.03 p.16, different header from LED commands.
+    #[cfg(feature = "launchpad-mk2")]
+    if port == MidiPort::Daw {
+        match data {
+            [0xf0, 0, 0x20, 0x29, 0, 0x70, 0xf7] => {
+                let mut reply = [
+                    0xf0, 0, 0x20, 0x29, 0, 0x70, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 0x0d, 1, 0xf7,
+                ];
+                let mut version = crate::driver::launchpad_mk2::boot_revision();
+                for b in reply[6..11].iter_mut().rev() {
+                    *b = (version & 15) as u8;
+                    version >>= 4;
+                }
+                crate::driver::send_midi(port, &reply);
+                return true;
+            }
+            [0xf0, 0, 0x20, 0x29, 0, 0x71, 0, 0x69, 0xf7] => {
+                crate::driver::launchpad_mk2::enter_bootloader()
+            }
+            _ => {}
+        }
+    }
     if data.starts_with(&[0xf0, 0x00, 0x20, 0x29, 0x02, 0x7f, 0x00]) {
         const MAJOR: u8 = parse_u8(env!("CARGO_PKG_VERSION_MAJOR"));
         const MINOR: u8 = parse_u8(env!("CARGO_PKG_VERSION_MINOR"));
