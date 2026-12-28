@@ -9,6 +9,12 @@ use std::path::PathBuf;
 mod boot;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(components_keyboard)");
+    if env::var_os("CARGO_FEATURE_LAUNCHPAD_X").is_some()
+        || env::var_os("CARGO_FEATURE_LAUNCHPAD_MINI_MK3").is_some()
+    {
+        println!("cargo:rustc-cfg=components_keyboard");
+    }
     println!("cargo:rustc-check-cfg=cfg(corefs)");
     if [
         "LAUNCHPAD_X",

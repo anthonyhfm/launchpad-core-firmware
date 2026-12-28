@@ -187,15 +187,24 @@ impl Catalog {
     }
 
     #[inline(never)]
-    fn commit(&mut self, v: &mut Volume, dst: u32) -> Result<()> {
+    fn commit(&mut self, v: &mut Volume, dst: u32, poll: &mut dyn FnMut()) -> Result<()> {
         let generation = v.generation.checked_add(1).ok_or(Error::TooLarge)?;
         let b = &mut self.bytes;
         b[8..12].copy_from_slice(&(!generation).to_le_bytes());
         b[12..16].copy_from_slice(&(self.end as u32).to_le_bytes());
         let crc = crc32(&b[8..self.end]);
         b[4..8].copy_from_slice(&crc.to_le_bytes());
-        v.dev.erase(dst)?;
-        v.dev.program(dst, 4, &b[4..self.end])?;
+        #[cfg(feature = "components")]
+        {
+            v.dev.erase_with(dst, poll)?;
+            v.dev.program_with(dst, 4, &b[4..self.end], poll)?;
+        }
+        #[cfg(not(feature = "components"))]
+        {
+            let _ = poll;
+            v.dev.erase(dst)?;
+            v.dev.program(dst, 4, &b[4..self.end])?;
+        }
         if let Err(e) = v.dev.program(dst, 0, &ROOT.to_le_bytes()) {
             MOUNTED.store(false, Ordering::Relaxed);
             return Err(e);
@@ -311,19 +320,35 @@ impl Catalog {
         self.detach(self.find(path).ok());
         self.dirty = true;
         if let Some(bytes) = data {
-            let parent = &path[..path.iter().rposition(|&b| b == b'/').unwrap().max(1)];
-            match self.directory(parent) {
-                Err(Error::NotFound) => self.append(parent, DIR, 0, &[])?,
-                result => result?,
-            }
+            self.ensure_parent(path)?;
             self.append(path, INLINE, bytes.len() as u32, bytes)?;
         }
         Ok(())
     }
 
-    fn publish(&mut self, v: &mut Volume, dst: u32) -> Result<()> {
+    #[inline(never)]
+    fn ensure_parent(&mut self, path: &[u8]) -> Result<()> {
+        let parent = &path[..path.iter().rposition(|&b| b == b'/').unwrap().max(1)];
+        match self.directory(parent) {
+            Err(Error::NotFound) => self.append(parent, DIR, 0, &[]),
+            result => result,
+        }
+    }
+
+    fn user_room(&self, path: &[u8]) -> Result<usize> {
+        let mut reserve = crate::sys::settings::CATALOG_BYTES;
+        let mut pos = HEADER;
+        while let Some((name, file)) = self.next(&mut pos)? {
+            if reserved(name) {
+                reserve = reserve.saturating_sub(file.end - file.start);
+            }
+        }
+        self.room(path)?.checked_sub(reserve).ok_or(Error::NoSpace)
+    }
+
+    fn publish(&mut self, v: &mut Volume, dst: u32, poll: &mut dyn FnMut()) -> Result<()> {
         let map = self.allocation(&mut v.dev, dst)?;
-        self.commit(v, dst)?;
+        self.commit(v, dst, poll)?;
         v.free = map;
         Ok(())
     }
@@ -408,7 +433,20 @@ fn link(dev: &mut Device, block: u32) -> Result<(u32, u32)> {
     Ok((next, word(&h[4..])))
 }
 
-#[cfg_attr(feature = "launchpad-pro", inline(never))]
+// Read each candidate through a single copy of the root check.
+#[inline(never)]
+fn scan_root(v: &mut Volume, block: u32) -> Result<()> {
+    let h = v.dev.header(block)?;
+    if word(&h) == ROOT && !word(&h[8..]) > v.generation {
+        v.root = block;
+        v.generation = !word(&h[8..]);
+    }
+    Ok(())
+}
+
+// Keep the startup catalog off the main task stack during normal operation.
+#[inline(never)]
+#[cold]
 pub fn mount() -> Result<()> {
     let mut session = Session::acquire()?;
     if MOUNTED.load(Ordering::Relaxed) {
@@ -418,11 +456,7 @@ pub fn mount() -> Result<()> {
     v.dev.probe()?;
     v.generation = 0;
     for block in 0..COUNT {
-        let h = v.dev.header(block)?;
-        if word(&h) == ROOT && !word(&h[8..]) > v.generation {
-            v.root = block;
-            v.generation = !word(&h[8..]);
-        }
+        scan_root(v, block)?;
     }
     let mut catalog = Catalog {
         bytes: [0; SIZE as usize],
@@ -431,7 +465,7 @@ pub fn mount() -> Result<()> {
     };
     if v.generation == 0 {
         v.dev.prepare_format()?;
-        catalog.commit(v, 0)?;
+        catalog.commit(v, 0, &mut || {})?;
     } else {
         v.dev.check_mounted()?;
         catalog.load(v)?;
@@ -462,7 +496,7 @@ pub(crate) fn edit_inline(f: impl FnOnce(&mut Catalog) -> Result<()>) -> Result<
         if cat.dirty {
             let old = v.root;
             let dst = v.free.take()?;
-            if let Err(e) = cat.commit(v, dst) {
+            if let Err(e) = cat.commit(v, dst, &mut || {}) {
                 v.free.release(dst);
                 v.free.cursor = old;
                 return Err(e);
@@ -470,6 +504,69 @@ pub(crate) fn edit_inline(f: impl FnOnce(&mut Catalog) -> Result<()>) -> Result<
             v.free.release(old);
         }
         Ok(())
+    })
+}
+
+// A single-block transaction for internal files with fixed paths. Read both
+// inline records and DATA blocks so old files need no migration. The existing
+// catalog and data stay live until publish, including on callback failure.
+#[cfg(feature = "components")]
+pub(crate) fn edit_block<'a>(
+    path: &'static str,
+    buf: &'a mut [u8],
+    poll: &mut dyn FnMut(),
+    edit: impl FnOnce(Option<&'a [u8]>) -> Result<Option<[&'a [u8]; 2]>>,
+) -> Result<()> {
+    // The paths are internal constants, just like edit_inline's keys.
+    // Validate them in debug builds and in the host tests.
+    debug_assert!(validate(path).is_ok() && !reserved(path.as_bytes()));
+    access("/", |v, cat| {
+        let path = path.as_bytes();
+        let old = match cat.find(path) {
+            Ok(f) => {
+                let out = buf
+                    .get_mut(..f.size as usize)
+                    .ok_or(Error::BufferTooSmall)?;
+                if f.first == INLINE {
+                    out.copy_from_slice(&cat.bytes[f.end - out.len()..f.end]);
+                } else {
+                    if f.first == DIR {
+                        return Err(Error::IsDirectory);
+                    }
+                    v.dev.read(f.first, HEADER as u32, out)?;
+                    if link(&mut v.dev, f.first)? != (INLINE, crc32(out)) {
+                        return Err(Error::Corrupt);
+                    }
+                }
+                Some(f)
+            }
+            Err(Error::NotFound) => None,
+            Err(e) => return Err(e),
+        };
+        let Some(parts) = edit(old.map(|f| &buf[..f.size as usize]))? else {
+            return Ok(());
+        };
+        let size = parts[0].len() + parts[1].len();
+        if size == 0 || size > PAYLOAD as usize {
+            return Err(Error::TooLarge);
+        }
+        cat.detach(old);
+        cat.ensure_parent(path)?;
+        cat.user_room(path)?;
+        let mut free = v.free;
+        let dst = free.take()?;
+        let block = free.take()?;
+        cat.append(path, block, size as u32, &[])?;
+        v.dev.erase_with(block, poll)?;
+        let mut offset = HEADER as u32;
+        let mut crc = !0;
+        for data in parts {
+            v.dev.program_with(block, offset, data, poll)?;
+            offset += data.len() as u32;
+            crc = update_crc(crc, data);
+        }
+        finish_block(&mut v.dev, block, !crc, INLINE)?;
+        cat.publish(v, dst, poll)
     })
 }
 
@@ -600,6 +697,15 @@ pub fn read_stream<T>(path: &str, f: impl FnOnce(&mut Reader<'_>) -> Result<T>) 
     })
 }
 
+fn finish_block(dev: &mut Device, block: u32, crc: u32, next: u32) -> Result<()> {
+    let mut h = [0; HEADER];
+    h[..4].copy_from_slice(&DATA.to_le_bytes());
+    h[4..8].copy_from_slice(&crc.to_le_bytes());
+    h[8..12].copy_from_slice(&next.to_le_bytes());
+    h[12..].copy_from_slice(&(!next).to_le_bytes());
+    dev.program(block, 0, &h)
+}
+
 pub struct Writer<'a> {
     dev: &'a mut Device,
     free: &'a mut Free,
@@ -616,12 +722,7 @@ impl Writer<'_> {
         if self.block == INLINE {
             self.first = next;
         } else {
-            let mut h = [0; HEADER];
-            h[..4].copy_from_slice(&DATA.to_le_bytes());
-            h[4..8].copy_from_slice(&(!self.crc).to_le_bytes());
-            h[8..12].copy_from_slice(&next.to_le_bytes());
-            h[12..].copy_from_slice(&(!next).to_le_bytes());
-            self.dev.program(self.block, 0, &h)?;
+            finish_block(self.dev, self.block, !self.crc, next)?;
         }
         self.block = next;
         self.offset = 0;
@@ -655,9 +756,12 @@ impl Writer<'_> {
 }
 
 fn reserved(path: &[u8]) -> bool {
-    matches!(path, b"/.migrated" | b"/settings" | b"/palettes")
-        || path.starts_with(b"/settings/")
-        || path.starts_with(b"/palettes/")
+    let top = path
+        .iter()
+        .skip(1)
+        .position(|&b| b == b'/')
+        .map_or(path, |n| &path[..n + 1]);
+    matches!(top, b"/settings" | b"/palettes") || path == b"/.migrated"
 }
 
 enum Change<'a> {
@@ -709,16 +813,9 @@ fn change(path: &str, change: Change<'_>) -> Result<()> {
         let dst = free.take()?;
         cat.detach(old);
         if matches!(change, Change::Remove) {
-            return cat.publish(v, dst);
+            return cat.publish(v, dst, &mut || {});
         }
-        let mut reserve = crate::sys::settings::CATALOG_BYTES;
-        let mut pos = HEADER;
-        while let Some((name, file)) = cat.next(&mut pos)? {
-            if reserved(name) {
-                reserve = reserve.saturating_sub(file.end - file.start);
-            }
-        }
-        let room = cat.room(path)?.checked_sub(reserve).ok_or(Error::NoSpace)?;
+        let room = cat.user_room(path)?;
         let (first, size, inline) = match change {
             Change::Mkdir => (DIR, 0, &[][..]),
             Change::Bytes(data) if data.len() <= 512 && data.len() <= room => {
@@ -748,7 +845,7 @@ fn change(path: &str, change: Change<'_>) -> Result<()> {
             }
         };
         cat.append(path, first, size, inline)?;
-        cat.publish(v, dst)
+        cat.publish(v, dst, &mut || {})
     })
 }
 

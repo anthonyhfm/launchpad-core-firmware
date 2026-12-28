@@ -168,6 +168,10 @@ impl AppHost {
         if matches!(self.current, AppId::Note | AppId::Scale) {
             return rotation::to_canonical_grid_only(raw_index);
         }
+        #[cfg(feature = "components")]
+        if self.current == AppId::Daw && self.daw.custom_page() {
+            return rotation::to_canonical_grid_only(raw_index);
+        }
         if self.current == AppId::Daw {
             raw_index
         } else if self.current == AppId::Setup {
@@ -188,8 +192,10 @@ impl AppHost {
         }
 
         if self.current == AppId::Daw {
-            #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
-            self.daw.on_midi(event);
+            #[cfg(feature = "components")]
+            if !self.daw.custom_page() || !Self::handle_led_tempo_event(&event) {
+                self.daw.on_midi(event);
+            }
             return;
         }
 
@@ -215,13 +221,68 @@ impl AppHost {
         self.apply_requested_app_switch();
     }
 
+    /// Run one normal tick, then process at most one Components request.
+    /// The flash driver can borrow the same tick during long erases. Advance
+    /// the main ticker too so completed ticks are not replayed after commit.
+    #[cfg(feature = "components")]
+    pub fn service_usb(
+        &mut self,
+        ticker: &mut embassy_time::Ticker,
+        mut tick: impl FnMut(&mut Self),
+    ) {
+        tick(self);
+        while let Some(message) = crate::driver::common::usb::dequeue_sysex_message() {
+            if self.receive_sysex(
+                message.port,
+                &message.data[..message.len],
+                &mut tick,
+                ticker,
+            ) {
+                break;
+            }
+        }
+    }
+
+    /// Return true after a Components transaction.
     #[inline(never)]
-    pub fn receive_sysex(&mut self, port: MidiPort, data: &[u8]) {
+    pub fn receive_sysex(
+        &mut self,
+        port: MidiPort,
+        data: &[u8],
+        #[cfg(feature = "components")] tick: &mut impl FnMut(&mut Self),
+        #[cfg(feature = "components")] ticker: &mut embassy_time::Ticker,
+    ) -> bool {
         if port == MidiPort::Daw
             && (sysex::device_inquiry::execute(self.current, port, data)
                 || sysex::version_inquiry::execute(self.current, port, data))
         {
-            return;
+            return false;
+        }
+
+        #[cfg(feature = "components")]
+        if port == MidiPort::Midi {
+            let mut last = embassy_time::Instant::now();
+            let transfer = super::components::transfer(self.daw.components.slot, data, &mut || {
+                let now = embassy_time::Instant::now();
+                if now.duration_since(last).as_millis() >= 1
+                    && !matches!(
+                        self.current,
+                        AppId::Setup | AppId::PaletteEditor | AppId::Boot
+                    )
+                {
+                    last += embassy_time::Duration::from_millis(1);
+                    self.daw.components.writing = true;
+                    tick(self);
+                }
+            });
+            if let Some(transfer) = transfer {
+                if self.daw.components.writing {
+                    ticker.reset_at(last);
+                }
+                let visible = self.current == AppId::Daw && self.daw.custom_page();
+                self.daw.components.complete(transfer, visible);
+                return true;
+            }
         }
 
         if matches!(port, MidiPort::Daw | MidiPort::Midi) {
@@ -230,11 +291,12 @@ impl AppHost {
                 self.request_host_switch(app);
             }
             if handled || port == MidiPort::Daw {
-                return;
+                return false;
             }
         }
 
         sysex::execute(self.current, port, data);
+        false
     }
 
     // Defer host requests until Boot or Setup finishes; the latest request wins.

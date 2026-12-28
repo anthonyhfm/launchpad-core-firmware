@@ -47,11 +47,12 @@ impl LedsPage {
     fn draw_brightness_selector(&self) {
         let brightness = driver::brightness().min(7);
 
-        for level in 0..8 {
-            led::set(BRIGHTNESS_START + level, 0x101010);
-        }
-
-        led::set(BRIGHTNESS_START + brightness, 0xccccff);
+        super::selector(
+            BRIGHTNESS_START..BRIGHTNESS_START + 8,
+            brightness,
+            0xccccff,
+            0x101010,
+        );
     }
 
     #[cfg(feature = "launchpad-pro-mk3")]

@@ -14,7 +14,8 @@ pub const USB_CONFIG: UsbDeviceConfig = UsbDeviceConfig {
     product: "Launchpad X",
     serial_number: "COREFW-LPX",
     port1_name: "LPX (DAW)",
-    port2_name: "LPX (MIDI)",
+    // Components identifies the standalone port by its MIDI jack name.
+    port2_name: "LPX MIDI",
     use_ep2_for_out: false,
 };
 

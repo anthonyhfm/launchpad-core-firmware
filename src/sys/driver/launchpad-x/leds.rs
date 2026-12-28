@@ -93,7 +93,7 @@ impl Leds {
         }
     }
 
-    #[inline(always)]
+    #[inline(never)]
     fn fb_write_intensity6(&mut self, bit_index: u8, intensity: u8) {
         let byte_index = (bit_index as usize) >> 3;
         let mask = 0x80u8 >> (bit_index & 7);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Anthony Hofmeister
 
-mod fader;
+pub(super) mod fader;
 #[cfg(feature = "launchpad-mk2")]
 mod mk2;
 #[cfg(feature = "launchpad-pro-mk3")]
@@ -74,6 +74,8 @@ pub struct DawApp {
     scroll: mk2::Scroll,
     #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
     pub(super) note: super::note::NoteApp,
+    #[cfg(feature = "components")]
+    pub(super) components: super::components::ComponentsApp,
     enabled: bool,
     legacy_live: bool,
     legacy_return_app: Option<AppId>,
@@ -98,6 +100,8 @@ impl DawApp {
             scroll: mk2::Scroll::new(),
             #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
             note: super::note::NoteApp::new(),
+            #[cfg(feature = "components")]
+            components: super::components::ComponentsApp::new(),
             enabled: false,
             legacy_live: false,
             legacy_return_app: None,
@@ -158,6 +162,23 @@ impl DawApp {
         self.page == Page::Note || (MODEL == Model::ProMk3 && self.page == Page::Chord)
     }
 
+    #[cfg(feature = "components")]
+    pub(super) fn custom_page(&self) -> bool {
+        self.page == Page::Custom
+    }
+
+    fn custom_layout(&self) -> (u8, u8) {
+        #[cfg(feature = "components")]
+        let slot = self.components.slot;
+        #[cfg(not(feature = "components"))]
+        let slot = 0;
+        match MODEL {
+            Model::ProMk3 => (3, slot),
+            Model::MiniMk3 => (6, 0),
+            _ => (4 + slot, 0),
+        }
+    }
+
     #[inline(never)]
     fn release(&mut self, keep_navigation: bool) {
         #[cfg(feature = "launchpad-pro-mk3")]
@@ -167,6 +188,10 @@ impl DawApp {
         #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
         if self.visible && self.instrument_page() {
             self.note.on_exit();
+        }
+        #[cfg(feature = "components")]
+        if self.visible && self.custom_page() {
+            self.components.on_exit();
         }
         for index in 0..128 {
             if !self.held[index] {
@@ -198,25 +223,36 @@ impl DawApp {
         self.subpage = subpage;
         self.bank = bank;
 
+        #[cfg(feature = "components")]
+        if self.custom_page() {
+            self.components.slot = match MODEL {
+                Model::ProMk3 => subpage,
+                Model::X => layout - 4,
+                _ => self.components.slot,
+            };
+        }
         if MODEL == Model::ProMk3 {
             self.reply(0, &[layout, subpage, 0]);
         }
 
-        self.render();
+        self.enter_view();
     }
 
     fn select_page(&mut self, page: Page) {
+        if page == Page::Custom {
+            let (layout, subpage) = self.custom_layout();
+            self.change_view(page, layout, subpage, None);
+            return;
+        }
         let layout = match (MODEL, page) {
             (_, Page::Session) => 0,
             (Model::ProMk3, Page::Note) => 4,
             (Model::ProMk3, Page::Chord) => 2,
-            (Model::ProMk3, Page::Custom) => 3,
             (Model::ProMk3, Page::Sequencer) => 7,
             (Model::ProMk3, Page::Projects) => 0x0d,
             (_, Page::Note) => 1,
-            (_, Page::Custom | Page::Drums) => 4,
+            (_, Page::Drums) => 4,
             (_, Page::Keys) => 5,
-            (_, Page::User) => 6,
             _ => 0,
         };
         self.change_view(page, layout, 0, None);
@@ -234,6 +270,7 @@ impl DawApp {
         driver::send_midi(MidiPort::Daw, &response[..8 + payload.len()]);
     }
 
+    #[cfg_attr(feature = "components", inline(never))]
     fn query(&self, command: u8) {
         match command {
             0 if MODEL == Model::ProMk3 => self.reply(0, &[self.layout, self.subpage, 0]),
@@ -254,6 +291,7 @@ impl DawApp {
         }
     }
 
+    #[cfg_attr(feature = "components", inline(never))]
     pub fn receive_sysex_for_app(
         &mut self,
         port: MidiPort,
@@ -357,7 +395,6 @@ impl DawApp {
                         (Model::ProMk3, 0x0d) => (Page::Projects, None),
                         (Model::MiniMk3, 4) => (Page::Drums, None),
                         (Model::MiniMk3, 5) => (Page::Keys, None),
-                        (Model::MiniMk3, 6) => (Page::User, None),
                         _ => (Page::Custom, None),
                     };
                     if MODEL == Model::Pro && layout == 2 {
@@ -832,33 +869,29 @@ impl DawApp {
             return;
         };
         let b = &self.banks[bank as usize];
-        for (i, f) in b.faders.iter().enumerate() {
-            Self::render_fader(b.horizontal, i, f);
-        }
+        b.render(0xff, core::convert::identity);
     }
-    #[inline(never)]
-    fn render_fader(horizontal: bool, i: usize, f: &fader::Fader) {
-        let colour = led::novation_rgb(f.colour);
-        let position = i32::from(f.position());
-        for step in 0..8 {
-            let index = if horizontal {
-                (8 - i as u8) * 10 + step as u8 + 1
-            } else {
-                (step as u8 + 1) * 10 + i as u8 + 1
-            };
-            let brightness = f.brightness(position, step) as u16;
-            let rgb = if MODEL == Model::Mk2 {
-                if brightness == 0 { [0; 3] } else { colour }
-            } else {
-                colour.map(|c| (c as u16 * brightness / 255) as u8)
-            };
-            led::daw_raw(index, rgb, None, false);
+
+    fn enter_view(&mut self) {
+        #[cfg(feature = "components")]
+        if self.visible && self.custom_page() {
+            led::clear();
+            self.components.on_enter();
         }
+        self.render();
     }
 
     #[inline(never)]
     fn render(&mut self) {
         if !self.visible {
+            return;
+        }
+        // Session updates must preserve Custom feedback and held controls.
+        #[cfg(feature = "components")]
+        if self.custom_page() {
+            for i in 90..=98 {
+                self.render_index(i);
+            }
             return;
         }
         led::clear();
@@ -890,7 +923,7 @@ impl App for DawApp {
             self.enabled = true;
         }
         self.visible = true;
-        self.render();
+        self.enter_view();
     }
 
     fn on_exit(&mut self) {
@@ -919,6 +952,22 @@ impl App for DawApp {
                 self.render_index(90);
                 for button in 93..=98 {
                     self.render_index(button);
+                }
+            }
+            return;
+        }
+
+        #[cfg(feature = "components")]
+        if self.custom_page()
+            && profile::page_button(MODEL, index).is_none()
+            && !(MODEL == Model::X && index == 98)
+        {
+            let before = self.components.slot;
+            self.components.on_surface(event);
+            if before != self.components.slot {
+                (self.layout, self.subpage) = self.custom_layout();
+                if MODEL == Model::ProMk3 {
+                    self.reply(0, &[self.layout, self.subpage, 0]);
                 }
             }
             return;
@@ -1020,7 +1069,9 @@ impl App for DawApp {
                 };
                 let f = &mut b.faders[fader as usize];
 
-                if f.press(step as usize, event.value) {
+                // DAW banks use black as the disabled marker. Custom faders
+                // have an explicit assignment and can operate unlit.
+                if (MODEL == Model::Mk2 || f.colour != 0) && f.press(step as usize, event.value) {
                     driver::send_midi(
                         MidiPort::Daw,
                         &[
@@ -1055,6 +1106,11 @@ impl App for DawApp {
     }
 
     fn on_midi(&mut self, event: MidiEvent) {
+        #[cfg(feature = "components")]
+        if self.custom_page() && event.port == MidiPort::Midi {
+            self.components.on_midi(event);
+            return;
+        }
         // LPX Programmer's Reference, MIDI interfaces: Live navigation uses
         // DAW, while the instrument uses the regular MIDI port.
         #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
@@ -1066,6 +1122,11 @@ impl App for DawApp {
     }
 
     fn on_aftertouch(&mut self, event: AftertouchEvent) {
+        #[cfg(feature = "components")]
+        if self.custom_page() {
+            self.components.on_aftertouch(event);
+            return;
+        }
         #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
         if self.instrument_page() {
             self.note.on_aftertouch(event);
@@ -1094,6 +1155,12 @@ impl App for DawApp {
 
         #[cfg(feature = "launchpad-pro-mk3")]
         self.navigation.tick();
+
+        #[cfg(feature = "components")]
+        if self.custom_page() {
+            self.components.on_tick();
+            return;
+        }
 
         #[cfg(feature = "launchpad-x")]
         if self.page == Page::Note {
@@ -1132,7 +1199,7 @@ impl App for DawApp {
             }
 
             if moving && f.animation_frame() {
-                Self::render_fader(b.horizontal, i, f);
+                f.render(b.horizontal, i, core::convert::identity);
             }
         }
     }

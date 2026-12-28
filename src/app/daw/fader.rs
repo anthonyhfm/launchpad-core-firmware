@@ -42,15 +42,19 @@ impl Fader {
         self.duration = 0;
     }
 
+    #[cfg_attr(feature = "components", inline(never))]
     pub fn press(&mut self, step: usize, velocity: u8) -> bool {
-        if !cfg!(feature = "launchpad-mk2") && self.colour == 0 {
-            return false;
-        }
-
         let values = if self.bipolar { BIPOLAR } else { UNIPOLAR };
         self.start = self.position();
         self.target = values[step];
         self.elapsed = 0;
+        if self.start == (self.target as u16) << 8 {
+            // Between CC ticks the interpolated position can be ahead of
+            // the last value. Finish that step on the next two-tick frame.
+            self.duration = if self.value == self.target { 0 } else { 2 };
+            return !self.moving();
+        }
+
         // MK2 171 steps every 2 ms by max(1, floor(distance/10)).
         if cfg!(feature = "launchpad-mk2") {
             self.duration = (self.value.abs_diff(self.target) / 10).max(1) as u16;
@@ -58,14 +62,19 @@ impl Fader {
             self.duration = (20 + (127 - velocity.clamp(1, 127)) as u32 * 1980 / 126) as u16;
         }
 
-        if self.start == (self.target as u16) << 8 {
-            self.stop();
-            return true;
-        }
-
         false
     }
 
+    #[cfg(feature = "components")]
+    pub fn press_custom(&mut self, step: usize, velocity: u8) -> bool {
+        let immediate = self.press(step, velocity);
+        // Keep the final CC on the same two-tick cadence as the rest of
+        // the sweep so it cannot overwrite the previous CC's echo slot.
+        self.duration = self.duration.next_multiple_of(2);
+        immediate
+    }
+
+    #[cfg_attr(feature = "components", inline(never))]
     pub fn tick(&mut self) -> bool {
         if !self.moving() {
             return false;
@@ -119,6 +128,27 @@ impl Fader {
     }
 
     #[inline(never)]
+    pub fn render(&self, horizontal: bool, i: usize, physical: fn(u8) -> u8) {
+        use crate::sys::led;
+        let colour = led::novation_rgb(self.colour);
+        let position = i32::from(self.position());
+        for step in 0..8 {
+            let index = if horizontal {
+                (8 - i as u8) * 10 + step as u8 + 1
+            } else {
+                (step as u8 + 1) * 10 + i as u8 + 1
+            };
+            let brightness = self.brightness(position, step) as u16;
+            let rgb = if cfg!(feature = "launchpad-mk2") {
+                if brightness == 0 { [0; 3] } else { colour }
+            } else {
+                colour.map(|c| (c as u16 * brightness / 255) as u8)
+            };
+            led::daw_raw(physical(index), rgb, None, false);
+        }
+    }
+
+    #[inline(never)]
     pub fn brightness(&self, position: i32, step: usize) -> u8 {
         if self.colour == 0 {
             return 0;
@@ -161,7 +191,25 @@ pub struct Bank {
     pub faders: [Fader; 8],
 }
 
+pub fn indices(mut mask: u8) -> impl Iterator<Item = usize> {
+    core::iter::from_fn(move || {
+        if mask == 0 {
+            return None;
+        }
+        let i = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        Some(i)
+    })
+}
+
 impl Bank {
+    #[inline(never)]
+    pub fn render(&self, mask: u8, physical: fn(u8) -> u8) {
+        for i in indices(mask) {
+            self.faders[i].render(self.horizontal, i, physical);
+        }
+    }
+
     pub const fn new() -> Self {
         Self {
             horizontal: false,

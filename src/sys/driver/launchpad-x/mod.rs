@@ -11,23 +11,19 @@ pub mod usb;
 
 use crate::sys::driver::common::storage::ExtFlash;
 
-use embassy_executor::Spawner;
-use embassy_stm32::rcc::*;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::mutex::Mutex;
-use embassy_time::{Duration, Ticker};
 use crate::app::{AftertouchEvent, AppHost, AppId, SurfaceEvent};
 use crate::sys::driver;
 use crate::sys::settings;
+use embassy_executor::Spawner;
+use embassy_stm32::rcc::*;
+use embassy_time::{Duration, Ticker};
 use static_cell::StaticCell;
-
-type SharedAppHost = Mutex<CriticalSectionRawMutex, AppHost>;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     static GRID: StaticCell<grid::Grid> = StaticCell::new();
     static RUNTIME_DRIVER: StaticCell<runtime::RuntimeDriver> = StaticCell::new();
-    static APP_HOST: StaticCell<SharedAppHost> = StaticCell::new();
+    static APP_HOST: StaticCell<AppHost> = StaticCell::new();
 
     let mut config = embassy_stm32::Config::default();
 
@@ -57,14 +53,14 @@ async fn main(_spawner: Spawner) {
     usb::init_event_queues();
     usb::init();
 
-    let grid = GRID.init(grid::Grid::new());
+    let grid = GRID.init_with(grid::Grid::new);
     crate::storage::install(ExtFlash::new(p.SPI2, p.PB13, p.PB15, p.PB14, p.PB12));
-    let runtime_driver = RUNTIME_DRIVER.init(runtime::RuntimeDriver::new(grid));
+    let runtime_driver = RUNTIME_DRIVER.init_with(|| runtime::RuntimeDriver::new(grid));
     driver::install(runtime_driver);
     settings::load();
 
-    let app_host = APP_HOST.init(Mutex::new(AppHost::new(AppId::Boot)));
-    app_host.lock().await.init();
+    let app_host = APP_HOST.init_with(|| AppHost::new(AppId::Boot));
+    app_host.init();
 
     led_scan::start(grid);
 
@@ -73,39 +69,38 @@ async fn main(_spawner: Spawner) {
     loop {
         ticker.next().await;
 
-        let mut app_host_guard = app_host.lock().await;
+        app_host.service_usb(&mut ticker, |app_host| {
+            while let Some(event) = usb::dequeue_midi_event() {
+                app_host.route_midi_event(event);
+            }
 
-        while let Some(event) = usb::dequeue_midi_event() {
-            app_host_guard.route_midi_event(event);
-        }
+            app_host.route_tick_event();
 
-        app_host_guard.route_tick_event();
-
-        grid.process_inputs();
-        while let Some(event) = grid.poll_event() {
-            match event {
-                inputs::GridEvent::Press { note, value } => {
-                    app_host_guard.route_surface_event(SurfaceEvent {
-                        pressed: true,
-                        index: note,
-                        value,
-                    });
-                }
-                inputs::GridEvent::Release { note } => {
-                    app_host_guard.route_surface_event(SurfaceEvent {
-                        pressed: false,
-                        index: note,
-                        value: 0,
-                    });
-                }
-                inputs::GridEvent::Aftertouch { note, value } => {
-                    app_host_guard.route_aftertouch_event(AftertouchEvent { index: note, value });
+            grid.process_inputs();
+            while let Some(event) = grid.poll_event() {
+                match event {
+                    inputs::GridEvent::Press { note, value } => {
+                        app_host.route_surface_event(SurfaceEvent {
+                            pressed: true,
+                            index: note,
+                            value,
+                        });
+                    }
+                    inputs::GridEvent::Release { note } => {
+                        app_host.route_surface_event(SurfaceEvent {
+                            pressed: false,
+                            index: note,
+                            value: 0,
+                        });
+                    }
+                    inputs::GridEvent::Aftertouch { note, value } => {
+                        app_host.route_aftertouch_event(AftertouchEvent { index: note, value });
+                    }
                 }
             }
-        }
 
-        while let Some(message) = usb::dequeue_sysex_message() {
-            app_host_guard.receive_sysex(message.port, &message.data[..message.len]);
-        }
+            // Submit input changes before a potentially slow storage operation.
+            usb::hardware::otg_fs::keyboard_tick();
+        });
     }
 }

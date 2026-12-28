@@ -61,16 +61,13 @@ impl AftertouchPage {
             },
         );
 
-        if at_mode != AT_MODE_OFF {
-            for i in 0..3u8 {
-                led::set(CURVE_START + i, 0x101010);
-            }
-            led::set(CURVE_START + at_curve.min(2), 0x4000ff);
-        } else {
-            for i in 0..3u8 {
-                led::set(CURVE_START + i, 0x000000);
-            }
-        }
+        let enabled = at_mode != AT_MODE_OFF;
+        super::selector(
+            CURVE_START..CURVE_START + 3,
+            at_curve.min(2),
+            if enabled { 0x4000ff } else { 0 },
+            if enabled { 0x101010 } else { 0 },
+        );
     }
 }
 

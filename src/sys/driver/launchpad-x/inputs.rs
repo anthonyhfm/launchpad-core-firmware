@@ -174,14 +174,9 @@ impl Inputs {
             pac::RCC.apb2enr().modify(|w| w.set_adc1en(true));
         });
 
-        for pin in 0..8 {
-            pac::GPIOA
-                .moder()
-                .modify(|w| w.set_moder(pin, pac::gpio::vals::Moder::ANALOG));
-            pac::GPIOA
-                .pupdr()
-                .modify(|w| w.set_pupdr(pin, pac::gpio::vals::Pupdr::FLOATING));
-        }
+        // ADC1 uses PA0 through PA7. Each pin has two mode and pull bits.
+        pac::GPIOA.moder().modify(|w| w.0 |= 0xffff);
+        pac::GPIOA.pupdr().modify(|w| w.0 &= !0xffff);
 
         pac::DMA2.st(0).cr().modify(|w| w.set_en(false));
         while pac::DMA2.st(0).cr().read().en() {}
@@ -238,18 +233,8 @@ impl Inputs {
             return;
         }
 
-        let mut value = self.side_hist[group as usize];
-        for col in 0..4 {
-            let pressed = (sample & (1 << (col * 4))) != 0;
-            let bit = col * 4 + row as usize;
-            let mask = 1u16 << bit;
-            if pressed {
-                value |= mask;
-            } else {
-                value &= !mask;
-            }
-        }
-        self.side_hist[group as usize] = value;
+        let value = &mut self.side_hist[group as usize];
+        *value = (*value & !(0x1111 << row)) | ((sample & 0x1111) << row);
     }
 
     pub fn start_pressure_capture(&mut self, bank: u8) {
@@ -344,21 +329,10 @@ impl Inputs {
     }
 
     fn service_side_buttons_foreground(&mut self) {
-        let mut new_stable = 0u16;
-
-        for bit in 0..LP_SIMPLE_BTN_COUNT {
-            let mask = 1u16 << bit;
-            let mut sum = 0;
-            for sample in self.side_hist {
-                if sample & mask != 0 {
-                    sum += 1;
-                }
-            }
-
-            if sum > 1 {
-                new_stable |= mask;
-            }
-        }
+        // Debounce all sixteen buttons together. A bit is stable when
+        // at least two of the four samples contain it.
+        let [a, b, c, d] = self.side_hist;
+        let new_stable = (a & b) | (c & d) | ((a | b) & (c | d));
 
         let changed = new_stable ^ self.side_stable;
         if changed == 0 {

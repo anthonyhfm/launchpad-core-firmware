@@ -213,3 +213,11 @@ impl App for SetupApp {
         self.init_page.take_requested_app_switch()
     }
 }
+
+// Draw the range once, including the selected pad.
+#[inline(never)]
+fn selector(pads: core::ops::Range<u8>, selected: u8, active: u32, idle: u32) {
+    for (i, pad) in pads.enumerate() {
+        led::set(pad, if i == selected as usize { active } else { idle });
+    }
+}

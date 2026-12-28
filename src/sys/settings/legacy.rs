@@ -53,7 +53,7 @@ fn validate_wire_image(input: &[u8]) -> bool {
     valid_wire_len(input).is_some()
 }
 
-#[cfg_attr(feature = "launchpad-pro", inline(never))]
+#[inline(never)]
 pub(crate) fn valid_wire_len(input: &[u8]) -> Option<usize> {
     if input.len() < BASE_WIRE_SIZE || input[..SETTINGS_MAGIC.len()] != SETTINGS_MAGIC {
         return None;

@@ -7,28 +7,17 @@ use stm32_metapac as pac;
 use super::inputs::{GridEvent, Inputs};
 use super::leds::Leds;
 
-const SCAN_ROW_LUT: [u8; 96] = [
-    0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 3, 0, 1, 2, 3, 0, 1, 2,
-    3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1,
-    2, 3, 0, 1, 2, 3, 0, 1, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0,
-];
 const SCAN_PHASE_LUT: [u8; 96] = [
     0, 3, 2, 4, 5, 0, 3, 2, 1, 5, 0, 3, 4, 1, 5, 0, 2, 4, 1, 5, 3, 2, 4, 1, 4, 0, 3, 2, 2, 5, 0, 3,
     3, 1, 5, 0, 0, 4, 1, 5, 5, 2, 4, 1, 1, 3, 2, 4, 2, 4, 0, 3, 3, 2, 5, 0, 0, 3, 1, 5, 5, 0, 4, 1,
     1, 5, 2, 4, 4, 1, 3, 2, 3, 2, 4, 0, 0, 3, 2, 5, 5, 0, 3, 1, 1, 5, 0, 4, 4, 1, 5, 2, 2, 4, 1, 3,
 ];
-const BRIGHTNESS_BASE_LUT: [u64; 9] = [0x77, 0x6d, 0x62, 0x58, 0x4d, 0x43, 0x38, 0x2d, 0x22];
-const BRIGHTNESS_PHASE_LUT: [[u64; 6]; 9] = [
-    [0x0005, 0x0008, 0x000e, 0x001a, 0x0032, 0x0062],
-    [0x0006, 0x000a, 0x0012, 0x0022, 0x0042, 0x0082],
-    [0x0007, 0x000c, 0x0016, 0x002a, 0x0052, 0x00a2],
-    [0x0008, 0x000e, 0x001a, 0x0032, 0x0062, 0x00c2],
-    [0x0009, 0x0010, 0x001e, 0x003a, 0x0072, 0x00e2],
-    [0x000a, 0x0012, 0x0022, 0x0042, 0x0082, 0x0102],
-    [0x000b, 0x0014, 0x0026, 0x004a, 0x0092, 0x0122],
-    [0x000c, 0x0016, 0x002a, 0x0052, 0x00a2, 0x0142],
-    [0x000d, 0x0018, 0x002e, 0x005a, 0x00b2, 0x0162],
-];
+const BRIGHTNESS_BASE_LUT: [u8; 9] = [0x77, 0x6d, 0x62, 0x58, 0x4d, 0x43, 0x38, 0x2d, 0x22];
+// Each group of 24 PWM slots starts one row earlier.
+fn scan_row(slot: u8) -> u8 {
+    slot.wrapping_sub(slot / 24) & 3
+}
+
 const ROW_MASK: [u16; 4] = [1 << 0, 1 << 1, 1 << 2, 1 << 10];
 const MUX_SET_MASK: [u16; 8] = [
     0x0000, 0x0020, 0x0040, 0x0060, 0x0080, 0x00a0, 0x00c0, 0x00e0,
@@ -75,13 +64,13 @@ impl Grid {
             self.pressure_pending_valid = false;
         }
 
-        let row = SCAN_ROW_LUT[self.scan_slot as usize] as usize;
+        let row = scan_row(self.scan_slot) as usize;
         let phase = SCAN_PHASE_LUT[self.scan_slot as usize] as usize;
         let start = row * 8;
         let prev_slot =
             ((self.scan_slot as usize) + SCAN_PHASE_LUT.len() - 1) % SCAN_PHASE_LUT.len();
         let group = ((prev_slot >> 2) & 0x03) as u8;
-        let capture_row = SCAN_ROW_LUT[prev_slot];
+        let capture_row = scan_row(prev_slot as u8);
         let mux_bank = self.mux_bank;
 
         self.inputs
@@ -100,7 +89,7 @@ impl Grid {
     }
 
     pub fn drive_phase(&mut self) {
-        let row = SCAN_ROW_LUT[self.scan_slot as usize] as usize;
+        let row = scan_row(self.scan_slot) as usize;
         let phase = SCAN_PHASE_LUT[self.scan_slot as usize];
         let phase_mask = 1u8 << phase;
 
@@ -169,12 +158,13 @@ impl Grid {
     }
 
     pub fn prepare_delay_us(&self) -> u64 {
-        BRIGHTNESS_BASE_LUT[self.brightness_index()]
+        u64::from(BRIGHTNESS_BASE_LUT[self.brightness_index()])
     }
 
     pub fn drive_delay_us(&self) -> u64 {
         let phase = SCAN_PHASE_LUT[self.scan_slot as usize] as usize;
-        BRIGHTNESS_PHASE_LUT[self.brightness_index()][phase]
+        // A two-microsecond offset plus a binary-weighted dwell time.
+        (2 + ((self.brightness_index() + 3) << phase)) as u64
     }
 
     fn brightness_index(&self) -> usize {
@@ -233,6 +223,7 @@ fn init_led_hardware() {
     pac::SPI3.cr1().modify(|w| w.set_spe(true));
 }
 
+#[inline(never)]
 fn configure_gpio_af_c(pin: usize, af: u8) {
     pac::GPIOC
         .moder()
@@ -246,6 +237,7 @@ fn configure_gpio_af_c(pin: usize, af: u8) {
     pac::GPIOC.afr(pin / 8).modify(|w| w.set_afr(pin % 8, af));
 }
 
+#[inline(never)]
 fn configure_gpio_output_b(pin: usize) {
     pac::GPIOB
         .moder()
@@ -258,6 +250,7 @@ fn configure_gpio_output_b(pin: usize) {
         .modify(|w| w.set_pupdr(pin, pac::gpio::vals::Pupdr::FLOATING));
 }
 
+#[inline(never)]
 fn configure_gpio_output_c(pin: usize) {
     pac::GPIOC
         .moder()
@@ -270,6 +263,7 @@ fn configure_gpio_output_c(pin: usize) {
         .modify(|w| w.set_pupdr(pin, pac::gpio::vals::Pupdr::FLOATING));
 }
 
+#[inline(never)]
 fn configure_gpio_input_c(pin: usize) {
     pac::GPIOC
         .moder()

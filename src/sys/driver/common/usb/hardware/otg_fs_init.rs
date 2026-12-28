@@ -106,6 +106,7 @@ fn init_core() -> Result<(), Error> {
     Ok(())
 }
 
+#[inline(never)]
 pub(super) fn flush_tx(fifo: u8) -> Result<(), Error> {
     let otg = pac::USB_OTG_FS;
     otg.grstctl().write(|w| {

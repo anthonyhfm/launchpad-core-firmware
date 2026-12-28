@@ -3,6 +3,8 @@
 
 pub mod apptrait;
 pub mod boot;
+#[cfg(feature = "components")]
+mod components;
 pub mod daw;
 pub mod events;
 pub mod host;

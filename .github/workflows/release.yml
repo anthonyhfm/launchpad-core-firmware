@@ -80,9 +80,15 @@ jobs:
 
             **Leave the device powered and allow background cleanup to finish before saving a project.** USB and MIDI can be ready earlier. In CoreEMU, firmware 483 took about 102 seconds after boot with a half-full volume and 204 seconds with all data sectors marked. Old versions also leave marked sectors, so cleanup can take time even after deleting files. An early save on a nearly full volume produced an empty project entry in an earlier test. Allow several minutes and verify your first save. These timings are emulator observations and may differ on hardware.
 
+            ## Components
+
+            Select Live (12) in Setup and exit Setup. On X, press Custom (97). On Mini MK3, press User (98). Both use the right-hand buttons for slots 1–8 from top to bottom. On Pro MK3, press Custom (96) and use buttons 101–108 from left to right. Slots start empty. Send and retrieve Custom Modes via the standalone MIDI port. When sending individual SysEx exports, select the destination slot first and send one file at a time. This also reaches slots 4–8 on Mini MK3.
+
+            X and Mini MK3 now appear as a USB keyboard as well as a MIDI device. A Keystroke pad sends its shortcut to the focused application when pressed. Check the assignments in unfamiliar templates before playing them. Pro MK3 retains its MIDI-only USB interface and uses channel 1 for assignments set to the global channel.
+
             ## Chord Mode
 
-            On Pro MK3, open Live and press Chord (95). Shift + Chord or Shift + Note opens the shared settings. Tap a page button to stay, or hold it for about 350 ms to return on release. Changing a setting while holding the shortcut also returns you to the previous page on release. On other models, select pad 23 in Setup. Hold 96 for settings, or press Shift + Note on the original Pro.
+            On Pro MK3, open Live and press Chord (95). Shift + Chord or Shift + Note opens the shared settings. Tap a page button to stay, or hold it for about 350 ms to return on release. Changing a setting while holding the shortcut also returns you to the previous page on release. On X, select pad 21 in Setup. On the original Pro, Mini MK3, MK2, Mini MK1 and S, select pad 23. Hold 96 for settings, or press Shift + Note on the original Pro.
 
             Play notes in columns 1–5 and triads in column 6. Hold one of the 14 slots above the bottom row in columns 7–8 and tap notes to build a chord. Hold pad 17 for sustain and tap 18 to lock the slots. Hold Clear (60 on Pro MK3, 89 elsewhere) and tap a slot to erase it. Slots are held in RAM until power-off.
           draft: false

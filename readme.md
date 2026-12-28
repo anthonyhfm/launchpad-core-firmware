@@ -38,6 +38,7 @@ Alternatively, download the `.syx` file from the [releases page](../../releases)
   - Bottom row mirroring on the Launchpad Pro Mk3
 - Programmer Mode
 - [Chord Mode](#chord-mode) with 14 chord slots, sustain and bank lock
+- [Components](#components) with eight persistent Custom Modes on X, Mini MK3 and Pro MK3
 - Custom boot animation
 
 ## Device Support
@@ -54,13 +55,43 @@ Novation Launchpad support:
 | Launchpad Mini Mk1              |   ✅    | ❌  |       ❌        |      ❌       |
 | Launchpad S                     |   ✅    | ❌  |       ❌        |      ❌       |
 
+## Components
+
+Custom Modes are part of **Live**. If you are in another mode, select **Live (12)** in Setup and exit Setup. You can use the Custom page without a DAW connection.
+
+| Model | Open in Live | Select slots 1–8 |
+| --- | --- | --- |
+| Launchpad X | **Custom (97)** | Right edge, top to bottom (89, 79, 69, 59, 49, 39, 29, 19) |
+| Launchpad Mini MK3 | **User (98)** | Right edge, top to bottom (89, 79, 69, 59, 49, 39, 29, 19) |
+| Launchpad Pro MK3 | **Custom (96)** | Buttons **101–108**, left to right |
+
+The selected slot lights up pale green. All eight slots start empty. Returning to Custom recalls your last selection. After a reboot, slot 1 is selected.
+
+1. Open [Novation Components](https://components.novationmusic.com/) and select your model. Use the regular USB MIDI port. Its jack name is `LPX MIDI`, `LPMiniMK3 MIDI` or `LPProMK3 MIDI`.
+2. Send a Custom Mode to a numbered slot or read a slot back. Uploads work in any app. Replacing the visible slot updates the grid immediately.
+3. For an exported `.syx` file with destination `0x7F`, select the target slot on the Launchpad and send the file with a SysEx utility. This also reaches slots 4–8 on Mini MK3, whose Components interface offers three destinations. Use a file exported for the connected model.
+
+The MIDI runtime supports notes, CCs, program changes, momentary pads, toggles, triggers, horizontal and vertical faders, and MIDI LED feedback. In Lighting Custom Modes, send the assigned note or CC number on MIDI channels 1, 2 and 3 for static, flashing and pulsing colours respectively. X and Mini MK3 also use the arrow buttons for octave and semitone changes when enabled in the template. The firmware accepts the current X and Mini MK3 universal format and Pro MK3 binary format version 1. Invalid templates leave the saved slot intact. If a write fails before the new catalog is published, the previous version remains on flash. If the flash chip fails to confirm publication, CoreFW stops accessing storage. Restart the device and read the slot back to check which complete version was saved.
+
+During an upload the grid continues to use the current mapping until the write succeeds. Selecting a slot during the write silences the old mapping immediately. The selected slot becomes playable when the write finishes. The fader ignores echoes of its current value and values sent during the last 15–16 ms. Other values take over immediately. A host that sends an intentional correction matching a recent step should resend it after that interval. Incoming CC feedback also updates the next action of a toggle pad.
+
+The runtime reads the master channel from X and Mini MK3 templates. On Pro MK3, pads and faders set to the global channel use MIDI channel 1. Select an explicit channel in the editor to use a different channel. The master channel cannot be changed on the device. Components receives pad aftertouch on Launchpad X only. Channel Aftertouch follows the strongest pressed pad on each MIDI channel. Lifting a toggle pad releases its pressure while the note stays on. The current Pro MK3 driver reports pad presses and releases without continuous pressure updates.
+
+### Keyboard shortcuts
+
+On **X and Mini MK3**, choose the **Keystroke** widget in [Novation Components](https://support.novationmusic.com/hc/en-gb/articles/360009860380-Launchpad-Components-Custom-Mode-Editor-Guide) and assign a key or shortcut. MIDI pads, faders and keyboard pads can share a slot. The Launchpad enumerates as both a MIDI device and a USB keyboard. The Pro MK3 retains its MIDI-only interface.
+
+Keyboard pads send to the focused application while held. Up to six keyboard pads can be held together. They share Ctrl, Shift, Alt/Option and GUI (Command on macOS, Windows key on Windows). The host keyboard layout determines which characters appear. Switching slots, replacing the active template or leaving Components releases held keys. Loading a template and sending MIDI feedback never trigger key presses.
+
+Run `sh tests/storage.sh` for the template, playback, USB and simulated flash regression tests. Run `sh tests/components-coreemu.sh` with the sibling CoreEMU checkout to exercise all three models. Pass individual Custom Mode `.syx` files as extra arguments to test real exports. The test uses emulated USB, pads and flash.
+
 ## Chord Mode
 
 On **Launchpad Pro MK3**, select Live (12) in Setup, exit Setup and press **Chord (95)**. Hold **Shift** to light buttons **94–97** orange. Tap **Note (94)** or **Chord (95)** while holding Shift, then release Shift. Note and Chord pulse green while the shared settings are open. Choose a scale, root and MIDI channel, then tap Note or Chord to play.
 
 The Pro MK3 switches pages as soon as you press a page button (93–98). Tap to stay on the new page. Hold for about 350 ms or use another control while holding the button to return to the previous page on release. This also works with Shift + Note or Shift + Chord. For example, hold Shift and Chord, tap a new root, then release Chord to resume playing with that root.
 
-On **all other models**, select **23** in Setup and exit. This is the third pad from the left in the second row from the bottom. Hold 96 to edit the scale and root, or use Shift + Note on the original Pro.
+Setup fills three pads per row from left to right, starting at the bottom left. On **Launchpad X**, select **21** for Chord, the first pad in the second row. On the **original Pro, Mini MK3, MK2, Mini MK1 and S**, Note and Scale occupy 21 and 22, so select **23** for Chord. Exit Setup to play. Hold 96 to edit the scale and root, or use Shift + Note on the original Pro.
 
 Grid addresses start at 11 in the lower left and increase by 1 to the right and 10 upwards. Columns 1–5 play individual notes and column 6 plays triads over the regular USB MIDI port. Up and Down change the octave.
 
@@ -74,7 +105,7 @@ Run `sh tests/note.sh` for the Note, Scale and Chord tests across all seven devi
 
 - Complete native Live instrument modes
 - Note Mode
-- Custom Modes via Novation Components on all Launchpads
+- Extend Components support to older Launchpads
 - Sequencer Mode
 - Core Configurator app
 
@@ -82,7 +113,7 @@ Run `sh tests/note.sh` for the Note, Scale and Chord tests across all seven devi
 
 ## Build
 
-Release builds use Rust 1.100.1 with the targets in `rust-toolchain.toml`. The shared Note, Scale and Chord grid uses `opt-level = "z"` to keep pad loops compact. The rest of the firmware, including the drivers and coreFS, uses `opt-level = 3`.
+Builds use Rust 1.100.1 with the targets in `rust-toolchain.toml`. Release and development builds use `opt-level = 3` on all seven models, including the shared Note, Scale and Chord grid.
 
 Build a firmware package using one of the cargo aliases:
 

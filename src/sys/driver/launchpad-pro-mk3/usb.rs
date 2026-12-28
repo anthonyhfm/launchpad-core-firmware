@@ -13,7 +13,8 @@ pub const USB_CONFIG: UsbDeviceConfig = UsbDeviceConfig {
     product: "Launchpad Pro MK3",
     serial_number: "COREFW-LPPMK3",
     port1_name: "PRO MK3 (DAW)",
-    port2_name: "PRO MK3 (MIDI)",
+    // Components identifies the standalone port by its MIDI jack name.
+    port2_name: "LPProMK3 MIDI",
     use_ep2_for_out: false,
 };
 

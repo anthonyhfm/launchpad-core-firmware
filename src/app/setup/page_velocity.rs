@@ -34,25 +34,24 @@ impl VelocityPage {
             if vel_enabled != 0 { 0x10ff10 } else { 0xff1010 },
         );
 
-        if vel_enabled != 0 {
-            for i in 0..3u8 {
-                led::set(CURVE_START + i, 0x101010);
-            }
-            led::set(CURVE_START + vel_curve.min(2), 0xff4000);
-        } else {
-            for i in 0..3u8 {
-                led::set(CURVE_START + i, 0x000000);
-            }
-        }
+        let enabled = vel_enabled != 0;
+        super::selector(
+            CURVE_START..CURVE_START + 3,
+            vel_curve.min(2),
+            if enabled { 0xff4000 } else { 0 },
+            if enabled { 0x101010 } else { 0 },
+        );
     }
 
     #[cfg(feature = "pad-trigger-threshold")]
     fn draw_pad_trigger_selector(&self) {
         let selected = settings::with(|s| s.pad_trigger_level);
-        for level in 0..settings::PAD_TRIGGER_LEVELS {
-            let color = if level == selected { 0x3070ff } else { 0x101010 };
-            led::set(PAD_TRIGGER_START + level, color);
-        }
+        super::selector(
+            PAD_TRIGGER_START..PAD_TRIGGER_START + settings::PAD_TRIGGER_LEVELS,
+            selected,
+            0x3070ff,
+            0x101010,
+        );
     }
 }
 

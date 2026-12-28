@@ -65,12 +65,14 @@ default = []
 no-setup-btn = []
 pressure-sensitive = []
 melodic = []
+components = []
 compact-note = ["melodic"]
 app-config = ["melodic"]
 rgb-color = []
 pad-trigger-threshold = []
 
 launchpad-x = [
+  "components",
   "no-setup-btn",
   "pressure-sensitive",
   "melodic",
@@ -91,6 +93,7 @@ launchpad-x = [
 ]
 
 launchpad-mini-mk3 = [
+  "components",
   "compact-note",
   "no-setup-btn",
   "rgb-color",
@@ -149,6 +152,7 @@ launchpad-pro = [
 ]
 
 launchpad-pro-mk3 = [
+  "components",
   "pressure-sensitive",
   "melodic",
   "pad-trigger-threshold",
@@ -197,9 +201,6 @@ codegen-units = 1
 debug = 0
 panic = "abort"
 
-[profile.release.package.instrument-grid]
-opt-level = "z"
-
 [profile.dev]
-opt-level = "z"
+opt-level = 3
 lto = "fat"

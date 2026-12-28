@@ -8,6 +8,9 @@ pub mod led;
 mod map;
 mod runtime;
 pub mod usb;
+use crate::app::{AppHost, AppId};
+use crate::sys::driver;
+use crate::sys::settings;
 use embassy_executor::Spawner;
 use embassy_stm32::Config;
 use embassy_stm32::rcc::{
@@ -15,19 +18,9 @@ use embassy_stm32::rcc::{
     PllSource, Sysclk,
 };
 use embassy_stm32::time::Hertz;
-use crate::app::{AppHost, AppId};
-use crate::sys::driver;
-use crate::sys::settings;
 use static_cell::StaticCell;
 
 use self::runtime::RuntimeDriver;
-
-type AppHostType = AppHost;
-static APP_HOST: StaticCell<
-    embassy_sync::mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex, AppHostType>,
-> = StaticCell::new();
-pub type SharedAppHost =
-    embassy_sync::mutex::Mutex<embassy_sync::blocking_mutex::raw::ThreadModeRawMutex, AppHostType>;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -80,9 +73,8 @@ async fn main(_spawner: Spawner) {
 
     static RUNTIME_DRIVER: StaticCell<RuntimeDriver> = StaticCell::new();
     crate::storage::install(ExtFlash::new(p.SPI1, p.PA5, p.PB5, p.PB4, p.PA15));
-    let runtime_driver = RUNTIME_DRIVER.init(RuntimeDriver::new(
-        p.UART5, p.PD2, p.PC12, p.PA4, p.PA6, p.PA2, p.PA3,
-    ));
+    let runtime_driver = RUNTIME_DRIVER
+        .init_with(|| RuntimeDriver::new(p.UART5, p.PD2, p.PC12, p.PA4, p.PA6, p.PA2, p.PA3));
     driver::install(runtime_driver);
     settings::load();
 
@@ -99,10 +91,9 @@ async fn main(_spawner: Spawner) {
     usb::init_event_queues();
     usb::init();
 
-    let app_host = AppHost::new(AppId::Boot);
-    let app_host = APP_HOST.init(embassy_sync::mutex::Mutex::new(app_host));
-
-    app_host.lock().await.init();
+    static APP_HOST: StaticCell<AppHost> = StaticCell::new();
+    let app_host = APP_HOST.init_with(|| AppHost::new(AppId::Boot));
+    app_host.init();
 
     let mut last_m0_poll = embassy_time::Instant::now();
     let mut ticker = embassy_time::Ticker::every(embassy_time::Duration::from_millis(1));
@@ -110,41 +101,30 @@ async fn main(_spawner: Spawner) {
     loop {
         ticker.next().await;
 
-        if let Some(event) = usb::dequeue_midi_event() {
-            let mut app_host_guard = app_host.lock().await;
-            app_host_guard.route_midi_event(event);
+        app_host.service_usb(&mut ticker, |app_host| {
             while let Some(event) = usb::dequeue_midi_event() {
-                app_host_guard.route_midi_event(event);
+                app_host.route_midi_event(event);
             }
-        }
 
-        runtime_driver.leds_task();
+            runtime_driver.leds_task();
 
-        let m0_event = {
-            let now = embassy_time::Instant::now();
-            if now.duration_since(last_m0_poll).as_millis() >= 1 {
-                last_m0_poll = now;
-                runtime_driver.poll()
-            } else {
-                None
+            app_host.route_tick_event();
+
+            let m0_event = {
+                let now = embassy_time::Instant::now();
+                if now.duration_since(last_m0_poll).as_millis() >= 1 {
+                    last_m0_poll = now;
+                    runtime_driver.poll()
+                } else {
+                    None
+                }
+            };
+
+            if let Some(event) = m0_event {
+                app_host.route_surface_event(event);
             }
-        };
-
-        let mut app_host_guard = app_host.lock().await;
-        app_host_guard.route_tick_event();
-        if let Some(event) = m0_event {
-            app_host_guard.route_surface_event(event);
-        }
-        drop(app_host_guard);
-        runtime_driver.leds_task();
-
-        if let Some(message) = usb::dequeue_sysex_message() {
-            let mut app_host_guard = app_host.lock().await;
-            app_host_guard.receive_sysex(message.port, &message.data[..message.len]);
-            while let Some(message) = usb::dequeue_sysex_message() {
-                app_host_guard.receive_sysex(message.port, &message.data[..message.len]);
-            }
-        }
+            runtime_driver.leds_task();
+        });
 
         runtime_driver.leds_task();
     }

@@ -21,8 +21,10 @@ impl Slot {
         len: 0,
     };
 
+    #[inline(never)]
     fn position(&self, n: u8) -> Option<usize> {
-        (0..self.len as usize).find(|&i| self.notes[i] == n)
+        // Each note occurs at most once in a slot.
+        (0..self.len as usize).rev().find(|&i| self.notes[i] == n)
     }
 
     #[inline(never)]

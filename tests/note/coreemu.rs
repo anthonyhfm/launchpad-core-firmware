@@ -33,7 +33,11 @@ impl Pad {
                 pad.m.run_until_us(pad.m.time_us() + 2_400_000).unwrap();
             }
             pad.press(setup, false);
-            pad.tap(if model == Model::ProMk3 { 12 } else { 23 });
+            pad.tap(match model {
+                Model::ProMk3 => 12, // Live
+                Model::X => 21,
+                _ => 23,
+            });
             pad.tap(setup);
         }
         if model == Model::ProMk3 {

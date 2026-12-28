@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Anthony Hofmeister
 
 use super::setup::SetupApp;
-use crate::{App, AppId, SurfaceEvent, color, led, settings};
+use crate::{App, AppId, SurfaceEvent, color, led};
+#[cfg(not(feature = "launchpad-x"))]
+use crate::settings;
 
 const SHIFT: u8 = if cfg!(feature = "launchpad-pro-mk3") {
     90
@@ -191,5 +193,19 @@ fn chord_config_selects_channel_without_changing_note_or_scale_options() {
     assert_eq!(s.config.note.translate, translate);
     assert_eq!(s.config.note.channel, 15);
     input(&mut s, SHIFT, false);
+    assert_eq!(s.finish_setup(), Some(AppId::Chord));
+}
+
+#[cfg(feature = "launchpad-x")]
+#[test]
+fn chord_follows_programmer_without_empty_slots() {
+    let mut s = init();
+    assert_eq!(color(21), 0x402000);
+    tap(&mut s, 21);
+    assert_eq!(color(21), 0xff8000);
+    for p in [14, 22, 23, 31] {
+        assert_eq!(color(p), 0);
+        tap(&mut s, p as u8);
+    }
     assert_eq!(s.finish_setup(), Some(AppId::Chord));
 }

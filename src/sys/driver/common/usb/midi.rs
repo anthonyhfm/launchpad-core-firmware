@@ -3,7 +3,12 @@
 
 use crate::app::{MidiEvent, MidiPort};
 
-pub const SYSEX_MAX_LEN: usize = 600;
+pub const STANDARD_SYSEX: usize = 600;
+pub const SYSEX_MAX_LEN: usize = if cfg!(feature = "components") {
+    960
+} else {
+    STANDARD_SYSEX
+};
 pub const MIDI_TX_MAX_PACKET_COUNT: usize = if cfg!(corefs) { 45 } else { 32 };
 
 #[derive(Copy, Clone)]
@@ -36,56 +41,61 @@ impl SysexMessage {
 }
 
 pub struct SysexReceiver {
-    buf: [[u8; SYSEX_MAX_LEN]; 3],
+    // Only the standalone MIDI port receives Components templates.
+    midi: [u8; SYSEX_MAX_LEN],
+    other: [[u8; STANDARD_SYSEX]; 2],
     len: [usize; 3],
-    active: [bool; 3],
 }
 
 impl SysexReceiver {
     pub const fn new() -> Self {
         Self {
-            buf: [[0; SYSEX_MAX_LEN]; 3],
+            midi: [0; SYSEX_MAX_LEN],
+            other: [[0; STANDARD_SYSEX]; 2],
             len: [0; 3],
-            active: [false; 3],
         }
     }
 
     pub fn reset(&mut self) {
         self.len = [0; 3];
-        self.active = [false; 3];
     }
 
-    fn receive(&mut self, port: MidiPort, bytes: &[u8]) -> Option<SysexMessage> {
+    #[cfg(feature = "components")]
+    pub fn pending_bytes(&self) -> usize {
+        self.len.iter().sum()
+    }
+
+    fn receive(&mut self, port: MidiPort, bytes: &[u8]) -> Option<&[u8]> {
         let cable = port as usize;
+        let buf: &mut [u8] = match port {
+            MidiPort::Midi => &mut self.midi,
+            MidiPort::Daw => &mut self.other[0],
+            MidiPort::Din => &mut self.other[1],
+        };
+        let mut len = self.len[cable];
         for &byte in bytes {
-            if byte >= 0xf8 {
+            match byte {
+                0xf8..=0xff => continue,
+                0xf0 => len = 0,
+                0x80..=0xf6 => {
+                    len = 0;
+                    continue;
+                }
+                _ if len == 0 => continue,
+                _ => {}
+            }
+            if len == buf.len() {
+                len = 0;
                 continue;
             }
-            if byte == 0xf0 {
-                self.len[cable] = 0;
-                self.active[cable] = true;
-            }
-            if !self.active[cable] {
-                continue;
-            }
-            if self.len[cable] == SYSEX_MAX_LEN || (byte >= 0x80 && byte != 0xf0 && byte != 0xf7) {
-                self.active[cable] = false;
-                self.len[cable] = 0;
-                continue;
-            }
-            self.buf[cable][self.len[cable]] = byte;
-            self.len[cable] += 1;
+            buf[len] = byte;
+            len += 1;
             if byte == 0xf7 {
-                let msg = SysexMessage {
-                    port,
-                    len: self.len[cable],
-                    data: self.buf[cable],
-                };
-                self.active[cable] = false;
                 self.len[cable] = 0;
-                return Some(msg);
+                return Some(&buf[..len]);
             }
         }
+        self.len[cable] = len;
         None
     }
 }
@@ -94,7 +104,7 @@ pub fn parse_usb_midi_packet(
     packet: &[u8],
     sysex_rx: &mut SysexReceiver,
     push_midi: &mut impl FnMut(MidiEvent) -> bool,
-    push_sysex: &mut impl FnMut(SysexMessage) -> bool,
+    push_sysex: &mut impl FnMut(MidiPort, &[u8]) -> bool,
 ) {
     if packet.len() < 4 {
         return;
@@ -117,7 +127,7 @@ pub fn parse_usb_midi_packet(
                 _ => 3,
             };
             if let Some(msg) = sysex_rx.receive(port, &packet[1..1 + count]) {
-                let _ = push_sysex(msg);
+                let _ = push_sysex(port, msg);
             }
         }
         0x8 | 0x9 | 0xA | 0xB | 0xC | 0xD | 0xE => {
@@ -144,6 +154,8 @@ pub fn parse_usb_midi_packet(
     }
 }
 
+// Specialize for the single-event and SysEx buffers at the two call sites.
+#[inline(always)]
 pub fn encode_usb_midi_packets(
     port: u8,
     data: &[u8],
@@ -156,7 +168,10 @@ pub fn encode_usb_midi_packets(
     let cable = (port & 0x0f) << 4;
 
     if data[0] == 0xf0 {
-        return encode_sysex_packets(cable, data, out);
+        if data.len() > out.len() * 3 {
+            return Err(());
+        }
+        return Ok(sysex_batch(cable, data, out));
     }
 
     let Some((cin, message_len)) = short_message_format(data[0]) else {
@@ -178,52 +193,31 @@ pub fn encode_usb_midi_packets(
     Ok(1)
 }
 
-fn encode_sysex_packets(cable: u8, data: &[u8], out: &mut [UsbMidiPacket]) -> Result<usize, ()> {
-    let mut src = 0usize;
-    let mut dst = 0usize;
-
-    while src < data.len() {
-        if dst >= out.len() {
-            return Err(());
-        }
-
-        let remain = data.len() - src;
-        let take = remain.min(3);
-        let cin = if remain > 3 {
-            0x4
-        } else {
-            match remain {
-                1 => 0x5,
-                2 => 0x6,
-                3 => 0x7,
-                _ => return Err(()),
-            }
-        };
-
-        out[dst] = UsbMidiPacket {
-            data: [
-                cable | cin,
-                data[src],
-                if take > 1 { data[src + 1] } else { 0 },
-                if take > 2 { data[src + 2] } else { 0 },
-            ],
-        };
-        src += take;
-        dst += 1;
+// The final CIN depends on the whole remaining frame, even when a batch
+// ends exactly on a three-byte boundary.
+#[inline(never)]
+pub(super) fn sysex_batch(cable: u8, mut data: &[u8], out: &mut [UsbMidiPacket]) -> usize {
+    let count = out.len().min(data.len().div_ceil(3));
+    for packet in &mut out[..count] {
+        let n = data.len().min(3);
+        let cin = if data.len() > 3 { 4 } else { 4 + n as u8 };
+        packet.data = [
+            cable | cin,
+            data[0],
+            if n > 1 { data[1] } else { 0 },
+            if n > 2 { data[2] } else { 0 },
+        ];
+        data = &data[n..];
     }
-
-    Ok(dst)
+    count
 }
 
 fn short_message_format(status: u8) -> Option<(u8, usize)> {
     match status {
-        0x80..=0x8f => Some((0x8, 3)),
-        0x90..=0x9f => Some((0x9, 3)),
-        0xa0..=0xaf => Some((0xa, 3)),
-        0xb0..=0xbf => Some((0xb, 3)),
-        0xc0..=0xcf => Some((0xc, 2)),
-        0xd0..=0xdf => Some((0xd, 2)),
-        0xe0..=0xef => Some((0xe, 3)),
+        0x80..=0xef => {
+            let cin = status >> 4;
+            Some((cin, if matches!(cin, 0xc | 0xd) { 2 } else { 3 }))
+        }
         0xf1 | 0xf3 => Some((0x2, 2)),
         0xf2 => Some((0x3, 3)),
         0xf6 => Some((0x5, 1)),

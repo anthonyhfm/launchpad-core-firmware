@@ -86,6 +86,7 @@ impl<'d> ExtFlash<'d> {
         Err(Error::Timeout)
     }
 
+    #[inline(never)]
     fn byte(&mut self, value: u8) -> Result<u8> {
         Self::wait(2, 2)?;
         let dr = unsafe { PORT.as_ptr().cast::<u8>().add(12) };
@@ -94,6 +95,7 @@ impl<'d> ExtFlash<'d> {
         Ok(unsafe { dr.read_volatile() })
     }
 
+    #[inline(never)]
     pub(crate) fn transaction(
         &mut self,
         command: &[u8],

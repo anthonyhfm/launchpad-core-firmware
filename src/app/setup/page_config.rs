@@ -56,7 +56,7 @@ impl ConfigPage {
         let Some(target) = Target::for_app(app) else {
             return false;
         };
-        let Some(&(_, _, color, _)) = MODES.iter().find(|m| m.1 == app) else {
+        let Some(&(_, color, _)) = MODES.iter().find(|m| m.0 == app) else {
             return false;
         };
         self.target = target;

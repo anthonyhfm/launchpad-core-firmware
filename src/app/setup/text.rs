@@ -42,19 +42,17 @@ impl Text {
 
     #[inline(never)]
     pub fn draw(&self) {
-        for (y, mut remaining) in self.line_mask.into_iter().enumerate() {
-            let base_pos = 88 - (y as u8 * 10);
-            while remaining != 0 {
-                let x = remaining.trailing_zeros() as u8;
-                // Remove the lowest set bit to advance to the next lit pad.
-                remaining &= remaining - 1;
-                let color = if (self.color_mask & (1 << x)) != 0 {
-                    self.primary_color
-                } else {
-                    self.secondary_color
-                };
-                led::set(base_pos - x, color);
-            }
+        let mut pixels = u32::from_le_bytes(self.line_mask);
+        while pixels != 0 {
+            let bit = pixels.trailing_zeros() as u8;
+            pixels &= pixels - 1;
+            let x = bit % 8;
+            let color = if self.color_mask & (1 << x) != 0 {
+                self.primary_color
+            } else {
+                self.secondary_color
+            };
+            led::set(88 - 10 * (bit / 8) - x, color);
         }
     }
 }

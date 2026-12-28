@@ -258,7 +258,7 @@ fn valid_layout(model: Model, layout: u8, page: u8) -> bool {
             3 => page < 8,
             _ => false,
         },
-        Model::X => matches!(layout, 0 | 1 | 4..=7 | 0x0d | 0x7f),
+        Model::X => matches!(layout, 0 | 1 | 4..=11 | 0x0d | 0x7f),
         Model::MiniMk3 => matches!(layout, 0 | 4..=6 | 0x0d | 0x7f),
         _ => false,
     }

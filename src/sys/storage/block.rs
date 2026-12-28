@@ -78,15 +78,25 @@ impl Device {
 
     #[inline(never)]
     pub fn sync(&mut self) -> Result<()> {
-        for _ in 0..250_000 {
+        self.sync_with(&mut || {})
+    }
+
+    #[inline(never)]
+    fn sync_with(&mut self, poll: &mut dyn FnMut()) -> Result<()> {
+        for attempt in 0..250_000 {
             if self.status()? & 1 == 0 {
                 return Ok(());
+            }
+            // The status transaction has released CS. Keep bounded queues
+            // and pad sampling moving even during a long sector erase.
+            if attempt & 15 == 0 {
+                poll();
             }
         }
         Err(Error::Timeout)
     }
 
-    fn mutate(&mut self, cmd: [u8; 4], data: &[u8]) -> Result<()> {
+    fn mutate(&mut self, cmd: [u8; 4], data: &[u8], poll: &mut dyn FnMut()) -> Result<()> {
         if !self.ready {
             return Err(Error::WrongChip);
         }
@@ -96,7 +106,7 @@ impl Device {
             return Err(Error::Io);
         }
         self.bus.transaction(&cmd, data, &mut [])?;
-        self.sync()?;
+        self.sync_with(poll)?;
         if self.status()? & 2 != 0 {
             return Err(Error::Io);
         }
@@ -125,12 +135,16 @@ impl Device {
         if bytes.is_empty() || bytes.len() > (PAGE - addr % PAGE) as usize {
             return Err(Error::Bounds);
         }
-        self.mutate(address(2, addr), bytes)
+        self.mutate(address(2, addr), bytes, &mut || {})
     }
 
     pub fn erase(&mut self, block: u32) -> Result<()> {
+        self.erase_with(block, &mut || {})
+    }
+
+    pub fn erase_with(&mut self, block: u32, poll: &mut dyn FnMut()) -> Result<()> {
         let addr = sector(block)?;
-        self.mutate(address(0x20, addr), &[])?;
+        self.mutate(address(0x20, addr), &[], poll)?;
         let mut header = [0; 16];
         self.raw_read(addr + PREFIX, &mut header)?;
         if header != [0xff; 16] {
@@ -185,7 +199,18 @@ impl Device {
     }
 
     #[inline(never)]
-    pub fn program(&mut self, block: u32, mut off: u32, mut data: &[u8]) -> Result<()> {
+    pub fn program(&mut self, block: u32, off: u32, data: &[u8]) -> Result<()> {
+        self.program_with(block, off, data, &mut || {})
+    }
+
+    #[inline(never)]
+    pub fn program_with(
+        &mut self,
+        block: u32,
+        mut off: u32,
+        mut data: &[u8],
+        poll: &mut dyn FnMut(),
+    ) -> Result<()> {
         let base = sector(block)?;
         check_range(off, data.len(), 0, SIZE)?;
         let mut check = [0; PAGE as usize];
@@ -204,6 +229,7 @@ impl Device {
             }
             off += n as u32;
             data = &data[n..];
+            poll();
         }
         Ok(())
     }
@@ -250,7 +276,7 @@ impl Device {
             }
             active = true;
             if invalidate {
-                self.mutate(address(2, addr), &[0; 8])?;
+                self.mutate(address(2, addr), &[0; 8], &mut || {})?;
                 self.raw_read(addr, &mut buf)?;
                 if buf != [0; 8] {
                     return Err(Error::Io);

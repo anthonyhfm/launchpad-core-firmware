@@ -18,6 +18,9 @@ mod sys {
 mod control;
 #[path = "../src/sys/driver/common/usb/descriptors.rs"]
 mod descriptors;
+#[cfg(components_keyboard)]
+#[path = "../src/sys/driver/common/usb/keyboard.rs"]
+mod keyboard;
 #[path = "../src/sys/driver/common/usb/midi.rs"]
 mod midi;
 #[path = "../src/sys/driver/common/usb/queues.rs"]
@@ -209,7 +212,7 @@ fn full_midi_queues_clear_and_accept_only_the_new_session() {
     };
     for _ in 0..2 {
         while q.midi_rx.push(event) {}
-        while q.sysex_rx.push(midi::SysexMessage::empty()) {}
+        while q.sysex_rx.push_frame(transport::MidiPort::Daw, &[]) {}
         while q.midi_tx.push(midi::UsbMidiPacket::empty()) {}
         assert_eq!(q.midi_rx.free_space(), 0);
         assert_eq!(q.sysex_rx.free_space(), 0);
@@ -233,7 +236,10 @@ fn full_midi_queues_clear_and_accept_only_the_new_session() {
         for _ in 0..queues::MIDI_RX_QUEUE_SIZE + 1 {
             assert!(q.midi_rx.push(event));
             assert_eq!(q.midi_rx.pop().unwrap().data1, 61);
-            assert!(q.sysex_rx.push(message));
+            assert!(
+                q.sysex_rx
+                    .push_frame(message.port, &message.data[..message.len])
+            );
             let received = q.sysex_rx.pop().unwrap();
             assert_eq!(&received.data[..received.len], &[0xf0, 0x7d, 0xf7]);
             assert!(q.midi_tx.push(packet));
@@ -251,8 +257,8 @@ fn interrupted_sysex_cannot_cross_a_usb_reset() {
         &[0x14, 0xf0, 0x01, 0x02],
         &mut receiver,
         &mut |_| true,
-        &mut |msg| {
-            messages.push(msg);
+        &mut |port, data| {
+            messages.push((port, data.to_vec()));
             true
         },
     );
@@ -262,7 +268,7 @@ fn interrupted_sysex_cannot_cross_a_usb_reset() {
         data1: 60,
         data2: 127,
     }));
-    assert!(q.sysex_rx.push(midi::SysexMessage::empty()));
+    assert!(q.sysex_rx.push_frame(transport::MidiPort::Daw, &[]));
     assert!(q.midi_tx.push(midi::UsbMidiPacket::empty()));
     q.clear();
     receiver.reset();
@@ -273,8 +279,8 @@ fn interrupted_sysex_cannot_cross_a_usb_reset() {
         &[0x16, 0x03, 0xf7, 0],
         &mut receiver,
         &mut |_| true,
-        &mut |msg| {
-            messages.push(msg);
+        &mut |port, data| {
+            messages.push((port, data.to_vec()));
             true
         },
     );
@@ -283,14 +289,14 @@ fn interrupted_sysex_cannot_cross_a_usb_reset() {
         &[0x07, 0xf0, 0x7d, 0xf7],
         &mut receiver,
         &mut |_| true,
-        &mut |msg| {
-            messages.push(msg);
+        &mut |port, data| {
+            messages.push((port, data.to_vec()));
             true
         },
     );
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].port, transport::MidiPort::Daw);
-    assert_eq!(&messages[0].data[..messages[0].len], &[0xf0, 0x7d, 0xf7]);
+    assert_eq!(messages[0].0, transport::MidiPort::Daw);
+    assert_eq!(&messages[0].1, &[0xf0, 0x7d, 0xf7]);
 }
 
 #[test]
@@ -302,8 +308,8 @@ fn reset_discards_partial_sysex_on_every_cable() {
             &[cable << 4 | 0x04, 0xf0, 0x7d, cable],
             &mut receiver,
             &mut |_| true,
-            &mut |message| {
-                messages.push(message);
+            &mut |port, data| {
+                messages.push((port, data.to_vec()));
                 true
             },
         );
@@ -314,8 +320,8 @@ fn reset_discards_partial_sysex_on_every_cable() {
             &[cable << 4 | 0x06, 0x11, 0xf7, 0],
             &mut receiver,
             &mut |_| true,
-            &mut |message| {
-                messages.push(message);
+            &mut |port, data| {
+                messages.push((port, data.to_vec()));
                 true
             },
         );
@@ -326,8 +332,8 @@ fn reset_discards_partial_sysex_on_every_cable() {
             &[cable << 4 | 0x04, 0xf0, 0x7d, cable],
             &mut receiver,
             &mut |_| true,
-            &mut |message| {
-                messages.push(message);
+            &mut |port, data| {
+                messages.push((port, data.to_vec()));
                 true
             },
         );
@@ -337,8 +343,8 @@ fn reset_discards_partial_sysex_on_every_cable() {
             &[cable << 4 | 0x05, 0xf7, 0, 0],
             &mut receiver,
             &mut |_| true,
-            &mut |message| {
-                messages.push(message);
+            &mut |port, data| {
+                messages.push((port, data.to_vec()));
                 true
             },
         );
@@ -352,11 +358,37 @@ fn reset_discards_partial_sysex_on_every_cable() {
     .into_iter()
     .enumerate()
     {
-        assert_eq!(messages[index].port, port);
+        assert_eq!(messages[index].0, port);
+        assert_eq!(&messages[index].1, &[0xf0, 0x7d, index as u8, 0xf7]);
+    }
+}
+
+#[test]
+fn short_messages_fit_one_event_and_zero_unused_bytes() {
+    let mut out = [midi::UsbMidiPacket::empty(); 1];
+    for (status, cin, len) in [
+        (0x8f, 8, 3),
+        (0x90, 9, 3),
+        (0xa3, 10, 3),
+        (0xb4, 11, 3),
+        (0xc1, 12, 2),
+        (0xdf, 13, 2),
+        (0xe0, 14, 3),
+        (0xf1, 2, 2),
+        (0xf2, 3, 3),
+        (0xf3, 2, 2),
+        (0xf6, 5, 1),
+        (0xf8, 15, 1),
+    ] {
+        let data = [status, 45, 99];
+        assert!(midi::encode_usb_midi_packets(1, &data[..len - 1], &mut out).is_err());
         assert_eq!(
-            &messages[index].data[..messages[index].len],
-            &[0xf0, 0x7d, index as u8, 0xf7]
+            midi::encode_usb_midi_packets(1, &data[..len], &mut out),
+            Ok(1)
         );
+        let mut expected = [0x10 | cin, 0, 0, 0];
+        expected[1..=len].copy_from_slice(&data[..len]);
+        assert_eq!(out[0].data, expected);
     }
 }
 
@@ -371,4 +403,309 @@ fn palette_reply_fits_one_usb_queue_submission() {
     assert_eq!(count, 45);
     assert!(count < queues::MIDI_TX_QUEUE_SIZE);
     assert_eq!(out[44].data, [0x16, 23, 0xf7, 0]);
+}
+
+#[cfg(feature = "components")]
+#[test]
+fn midi_out_waits_for_a_full_packet_of_space_in_both_queues() {
+    use queues::USB_EVENTS_PER_PACKET;
+    let mut q = queues::UsbQueues::new();
+    let event = app::MidiEvent {
+        port: transport::MidiPort::Daw,
+        status: 0x90,
+        data1: 60,
+        data2: 127,
+    };
+    while q.midi_rx.free_space() > USB_EVENTS_PER_PACKET {
+        assert!(q.midi_rx.push(event));
+    }
+    // The second packet wraps the ring. SysEx pressure can outlast MIDI pressure.
+    for block_sysex in [false, true] {
+        assert!(q.can_receive_packet(0));
+        for _ in 0..USB_EVENTS_PER_PACKET {
+            assert!(q.midi_rx.push(event));
+        }
+        assert_eq!(q.midi_rx.free_space(), 0);
+        if block_sysex {
+            while q.sysex_rx.free_space() >= USB_EVENTS_PER_PACKET {
+                assert!(q.sysex_rx.push_frame(event.port, &[0xf0, 0xf7]));
+            }
+        }
+        for _ in 0..USB_EVENTS_PER_PACKET {
+            assert!(!q.can_receive_packet(0));
+            q.midi_rx.pop().unwrap();
+        }
+        if block_sysex {
+            assert!(!q.can_receive_packet(0));
+            q.sysex_rx.pop().unwrap();
+        }
+        assert!(q.can_receive_packet(0));
+    }
+}
+
+#[cfg(feature = "components")]
+#[test]
+fn sysex_out_reserves_all_partial_cables_and_a_full_packet() {
+    use transport::MidiPort::{Daw, Din, Midi};
+    let mut q = queues::UsbQueues::new();
+    let mut rx = midi::SysexReceiver::new();
+    for (cable, len) in [(0, 597), (1, 957), (2, 597)] {
+        for offset in 0..len / 3 {
+            let start = if offset == 0 { 0xf0 } else { 1 };
+            midi::parse_usb_midi_packet(
+                &[cable * 16 + 4, start, 1, 1],
+                &mut rx,
+                &mut |_| false,
+                &mut |_, _| panic!("unfinished frame"),
+            );
+        }
+    }
+    assert_eq!(rx.pending_bytes(), 2151);
+    assert!(q.sysex_rx.push_frame(Daw, &[0; 202]));
+    assert!(!q.can_receive_packet(rx.pending_bytes()));
+    q.sysex_rx.pop().unwrap();
+    assert!(q.sysex_rx.push_frame(Daw, &[0; 201]));
+    assert!(q.can_receive_packet(rx.pending_bytes()));
+    for i in 0..16 {
+        let start = if i < 3 { 1 } else { 0xf0 };
+        midi::parse_usb_midi_packet(
+            &[i % 3 * 16 + 7, start, 1, 0xf7],
+            &mut rx,
+            &mut |_| false,
+            &mut |port, frame| {
+                assert!(q.sysex_rx.push_frame(port, frame));
+                true
+            },
+        );
+    }
+    assert_eq!(rx.pending_bytes(), 0);
+    assert!(!q.can_receive_packet(0));
+    q.sysex_rx.pop().unwrap();
+    assert!(!q.can_receive_packet(0));
+    for i in 0..16 {
+        let msg = q.sysex_rx.pop().unwrap();
+        assert_eq!(msg.port, [Daw, Midi, Din][i % 3]);
+        assert_eq!(msg.len, [600, 960, 600].get(i).copied().unwrap_or(3));
+        assert_eq!(q.can_receive_packet(0), i >= 11);
+    }
+}
+
+#[cfg(feature = "components")]
+#[test]
+fn sysex_queue_preserves_frames_across_wrap_overflow_and_reset() {
+    use transport::MidiPort::{Daw, Midi};
+    let mut q = queues::UsbQueues::new();
+    for _ in 0..4 {
+        assert!(q.sysex_rx.push_frame(Daw, &[9; 600]));
+    }
+    assert!(!q.sysex_rx.push_frame(Midi, &[1]));
+    q.clear();
+    assert!(q.sysex_rx.push_frame(Midi, &[1; 960]));
+    assert!(q.sysex_rx.push_frame(Midi, &[2; 960]));
+    assert!(!q.sysex_rx.push_frame(Daw, &[3; 481]));
+    assert!(q.sysex_rx.push_frame(Daw, &[3; 400]));
+    assert_eq!(q.sysex_rx.pop().unwrap().data, [1; 960]);
+    assert!(q.sysex_rx.push_frame(Midi, &[4; 960]));
+    for (port, n, byte) in [(Midi, 960, 2), (Daw, 400, 3), (Midi, 960, 4)] {
+        let msg = q.sysex_rx.pop().unwrap();
+        assert_eq!((msg.port, msg.len), (port, n));
+        assert!(msg.data[..n].iter().all(|&b| b == byte));
+    }
+    assert!(q.sysex_rx.pop().is_none());
+}
+
+#[cfg(feature = "components")]
+#[test]
+fn long_sysex_uses_continuations_until_the_last_usb_packet() {
+    for size in [176, 729, 958, 959, 960] {
+        let mut frame = vec![37; size];
+        frame[0] = 0xf0;
+        frame[size - 1] = 0xf7;
+        let mut rest = &frame[..];
+        let mut batch = [midi::UsbMidiPacket::empty(); 16];
+        let mut rx = midi::SysexReceiver::new();
+        let mut count = 0;
+        while !rest.is_empty() {
+            let n = midi::sysex_batch(0x10, rest, &mut batch);
+            for packet in &batch[..n] {
+                let take = rest.len().min(3);
+                let cin = if rest.len() > 3 { 4 } else { 4 + take as u8 };
+                assert_eq!(packet.data[0], 0x10 | cin);
+                midi::parse_usb_midi_packet(
+                    &packet.data,
+                    &mut rx,
+                    &mut |_| false,
+                    &mut |port, data| {
+                        assert_eq!(port, transport::MidiPort::Midi);
+                        assert_eq!(data, frame);
+                        count += 1;
+                        true
+                    },
+                );
+                rest = &rest[take..];
+            }
+        }
+        assert_eq!(count, 1);
+    }
+}
+
+#[cfg(components_keyboard)]
+#[test]
+fn keyboard_enumerates_beside_midi_and_resets_held_keys() {
+    use control::{SetupAction, handle_setup};
+    let mut state = control::ControlState::new();
+    state.init(&CONFIG);
+    let config = &state.config_desc;
+    assert_eq!(u16::from_le_bytes([config[2], config[3]]), 158);
+    assert_eq!(config[4], 3);
+    assert_eq!(config[105], 1);
+    assert_eq!(config[120], 0x81);
+    assert_eq!(&config[133..142], &[9, 4, 2, 0, 1, 3, 0, 0, 0]);
+    assert_eq!(&config[151..], &[7, 5, 0x82, 3, 8, 0, 1]);
+    let hid = config[142..151].to_vec();
+    assert_eq!(hid[7] as usize, keyboard::REPORT_DESCRIPTOR.len());
+    for (kind, expected) in [(0x21, hid.as_slice()), (0x22, keyboard::REPORT_DESCRIPTOR)] {
+        for size in [4, 255] {
+            let SetupAction::SendPacket { data, len } =
+                handle_setup(&mut state, [0x81, 6, 0, kind, 2, 0, size, 0])
+            else {
+                panic!()
+            };
+            assert_eq!(
+                unsafe { core::slice::from_raw_parts(data, len) },
+                &expected[..expected.len().min(size as usize)]
+            );
+        }
+        assert!(matches!(
+            handle_setup(&mut state, [0x81, 6, 0, kind, 1, 0, 255, 0]),
+            SetupAction::Stall
+        ));
+    }
+    let idle = [0x21, 10, 0, 2, 2, 0, 0, 0];
+    assert!(matches!(handle_setup(&mut state, idle), SetupAction::Stall));
+    handle_setup(&mut state, [0, 9, 1, 0, 0, 0, 0, 0]);
+    assert!(matches!(
+        handle_setup(&mut state, idle),
+        SetupAction::StatusIn
+    ));
+    assert!(matches!(
+        handle_setup(&mut state, [0x21, 10, 1, 2, 2, 0, 0, 0]),
+        SetupAction::Stall
+    ));
+    assert!(matches!(
+        handle_setup(&mut state, [0xa1, 2, 0, 0, 2, 0, 1, 0]),
+        SetupAction::SendPacket { len: 1, .. }
+    ));
+    assert_eq!(state.control_buf[0], 2);
+    for _ in 0..7 {
+        assert_eq!(state.keyboard.tick(true), None);
+    }
+    assert_eq!(state.keyboard.tick(true), Some([0; 8]));
+    for reset in [false, true] {
+        state.keyboard.key(0, 6, 8, true);
+        assert!(matches!(
+            handle_setup(&mut state, [0xa1, 1, 0, 1, 2, 0, 8, 0]),
+            SetupAction::SendPacket { len: 8, .. }
+        ));
+        assert_eq!(&state.control_buf[..8], &[8, 0, 6, 0, 0, 0, 0, 0]);
+        if reset {
+            state.init(&CONFIG);
+        } else {
+            handle_setup(&mut state, [0, 9, 0, 0, 0, 0, 0, 0]);
+        }
+        assert_eq!(state.keyboard.report, [0; 8]);
+        assert_eq!(state.keyboard.idle, 0);
+        assert_eq!(state.keyboard.tick(true), None);
+        handle_setup(&mut state, [0, 9, 1, 0, 0, 0, 0, 0]);
+    }
+}
+
+#[cfg(components_keyboard)]
+#[test]
+fn keyboard_releases_shared_keys_modifiers_and_pending_taps() {
+    let mut k = keyboard::Keyboard::new();
+    k.key(0, 6, 8, true);
+    k.key(1, 6, 8, true);
+    k.key(2, 7, 2, true);
+    k.key(0, 6, 8, false);
+    k.key(2, 7, 2, false);
+    k.key(1, 6, 8, false);
+    assert_eq!(k.tick(false), None);
+    assert_eq!(k.tick(true), Some([8, 0, 6, 0, 0, 0, 0, 0]));
+    assert_eq!(k.tick(true), Some([10, 0, 6, 7, 0, 0, 0, 0]));
+    assert_eq!(k.tick(true), Some([8, 0, 6, 0, 0, 0, 0, 0]));
+    assert_eq!(k.tick(true), Some([0; 8]));
+    assert_eq!(k.tick(true), None);
+    for i in 0..7 {
+        k.key(i, 4 + i, 1, true);
+    }
+    assert_eq!(k.report, [1, 0, 4, 5, 6, 7, 8, 9]);
+    k.release_all();
+    assert_eq!(k.tick(true), Some([0; 8]));
+    assert_eq!(k.tick(true), None);
+    k.key(1, 0xe5, 0, true);
+    assert_eq!(k.tick(true), Some([32, 0, 0, 0, 0, 0, 0, 0]));
+    k.key(1, 0xe5, 0, false);
+    for _ in 0..12 {
+        k.key(2, 42, 3, true);
+        k.key(2, 42, 3, false);
+    }
+    let mut last = None;
+    while let Some(report) = k.tick(true) {
+        last = Some(report);
+    }
+    assert_eq!(last, Some([0; 8]));
+}
+
+#[cfg(feature = "components")]
+#[test]
+fn dump_batches_leave_a_full_grid_of_releases_and_retriggers() {
+    let mut q = queues::UsbQueues::new();
+    let batch = [midi::UsbMidiPacket::empty(); 16];
+    q.midi_tx
+        .push_batch(&batch, queues::MIDI_TX_RESERVE)
+        .unwrap();
+    assert!(
+        q.midi_tx
+            .push_batch(&batch[..1], queues::MIDI_TX_RESERVE)
+            .is_err()
+    );
+    assert_eq!(q.midi_tx.len(), 16);
+    for status in [0x80, 0x90] {
+        for note in 0..64 {
+            let packet = midi::UsbMidiPacket {
+                data: [0x10 | status >> 4, status, note, 80],
+            };
+            q.midi_tx.push_batch(&[packet], 0).unwrap();
+        }
+    }
+    assert_eq!(q.midi_tx.free_space(), 0);
+}
+
+#[cfg(components_keyboard)]
+#[test]
+fn bad_configuration_cannot_drop_keys_and_reopening_releases_them() {
+    use control::{SetupAction, handle_setup};
+    let mut s = control::ControlState::new();
+    s.init(&CONFIG);
+    let configure = [0, 9, 1, 0, 0, 0, 0, 0];
+    handle_setup(&mut s, configure);
+    s.keyboard.key(0, 6, 8, true);
+    let held = [8, 0, 6, 0, 0, 0, 0, 0];
+    assert_eq!(s.keyboard.tick(true), Some(held));
+    for malformed in [
+        [1, 9, 0, 0, 0, 0, 0, 0],
+        [0, 9, 0, 0, 2, 0, 0, 0],
+        [0, 9, 1, 0, 0, 0, 1, 0],
+    ] {
+        assert!(matches!(
+            handle_setup(&mut s, malformed),
+            SetupAction::Stall
+        ));
+        assert_eq!(s.configuration, 1);
+        assert_eq!(s.keyboard.report, held);
+    }
+    handle_setup(&mut s, configure);
+    assert_eq!(s.keyboard.tick(true), Some([0; 8]));
+    assert_eq!(s.keyboard.tick(true), None);
 }

@@ -3,21 +3,38 @@
 
 #![allow(dead_code)]
 use std::cell::RefCell;
+#[cfg(feature = "components")]
+#[path = "../components/runtime.rs"]
+mod app;
 #[path = "../../src/sys/storage/mod.rs"]
 mod storage;
 #[path = "../../src/sys"]
 mod sys {
     pub mod settings;
+    #[cfg(feature = "components")]
+    pub use crate::app::led;
+    pub mod midi;
+    pub mod rotation;
 }
 use sys::settings;
+#[path = "../../src/utils/device.rs"]
+pub mod device;
 #[path = "../../src/utils/palette.rs"]
 pub mod palette;
 mod utils {
+    pub use super::device;
     pub use super::palette;
 }
 mod driver {
+    #[cfg(feature = "components")]
+    pub use crate::app::send_midi;
     pub fn set_brightness(_: u8) {}
     pub mod common {
+        pub mod usb {
+            #[cfg(components_keyboard)]
+            pub use crate::app::{keyboard_pad, release_keyboard};
+            pub const SYSEX_MAX_LEN: usize = 960;
+        }
         pub mod storage {
             pub use crate::ExtFlash;
         }

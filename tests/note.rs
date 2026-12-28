@@ -56,13 +56,15 @@ mod app {
         feature = "launchpad-pro-mk3"
     ))]
     pub mod daw;
-    #[cfg(not(feature = "launchpad-x"))]
     pub mod setup;
-    #[cfg(not(feature = "launchpad-x"))]
     pub mod palette_editor {
         pub fn ensure_custom_palette_has_template(_: u8) {}
     }
-    #[cfg(any(feature = "launchpad-pro", feature = "launchpad-pro-mk3"))]
+    #[cfg(any(
+        feature = "launchpad-pro",
+        feature = "launchpad-pro-mk3",
+        feature = "launchpad-x"
+    ))]
     #[path = "../../tests/note/setup.rs"]
     mod setup_tests;
 }
@@ -72,7 +74,6 @@ mod utils {
 #[path = "../src/sys/rotation.rs"]
 pub mod rotation;
 mod sys {
-    #[cfg(not(feature = "launchpad-x"))]
     pub use super::rotation;
     pub use super::{led, midi, settings};
 }

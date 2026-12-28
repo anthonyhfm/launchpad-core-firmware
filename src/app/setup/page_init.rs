@@ -10,18 +10,26 @@ use crate::sys::led;
 #[cfg(feature = "rgb-color")]
 use crate::sys::settings;
 
-// Setup pad, app, selected colour, idle colour.
-pub(super) const MODES: &[(u8, AppId, u32, u32)] = &[
-    (11, AppId::Performance, 0x4000ff, 0x100040),
-    (12, AppId::Daw, 0x00ff00, 0x004000),
-    (13, AppId::Programmer, 0xff4000, 0x401000),
+// App, selected colour, idle colour. The build determines which entries remain.
+pub(super) const MODES: &[(AppId, u32, u32)] = &[
+    (AppId::Performance, 0x4000ff, 0x100040),
+    (AppId::Daw, 0x00ff00, 0x004000),
+    (AppId::Programmer, 0xff4000, 0x401000),
     #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
-    (21, AppId::Note, 0x0080ff, 0x002040),
+    (AppId::Note, 0x0080ff, 0x002040),
     #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
-    (22, AppId::Scale, 0xff0080, 0x400020),
+    (AppId::Scale, 0xff0080, 0x400020),
     #[cfg(not(feature = "launchpad-pro-mk3"))]
-    (23, AppId::Chord, 0xff8000, 0x402000),
+    (AppId::Chord, 0xff8000, 0x402000),
 ];
+
+// Fill the three left columns from the bottom up, below the four-row title.
+const MODE_COLUMNS: usize = 3;
+const _: () = assert!(MODES.len() <= 4 * MODE_COLUMNS);
+
+const fn mode_pad(position: usize) -> u8 {
+    (11 + position / MODE_COLUMNS * 10 + position % MODE_COLUMNS) as u8
+}
 
 const PALETTE_RAINBOW_BUTTON: u8 = 25;
 const CUSTOM_PALETTE_START: u8 = 26;
@@ -72,7 +80,11 @@ impl InitPage {
     }
 
     fn mode_for_button(index: u8) -> Option<AppId> {
-        MODES.iter().find(|m| m.0 == index).map(|m| m.1)
+        MODES
+            .iter()
+            .enumerate()
+            .find(|(position, _)| mode_pad(*position) == index)
+            .map(|(_, mode)| mode.0)
     }
 
     #[inline(never)]
@@ -87,12 +99,15 @@ impl InitPage {
                 0
             },
         );
-        for &(pad, app, selected, idle) in MODES {
-            led::set(pad, if app == mode { selected } else { idle });
+        for (position, &(app, selected, idle)) in MODES.iter().enumerate() {
+            led::set(
+                mode_pad(position),
+                if app == mode { selected } else { idle },
+            );
         }
     }
 
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    #[inline(never)]
     fn draw_palette_selector(&self) {
         #[cfg(feature = "rgb-color")]
         {
@@ -104,28 +119,18 @@ impl InitPage {
                 led::set(PALETTE_RAINBOW_BUTTON, wheel(self.palette_rainbow_hue));
             }
 
-            for slot in 0..3 {
-                led::set(
-                    CUSTOM_PALETTE_START + slot,
-                    if palette == 4 + slot {
-                        0x70eeff
-                    } else {
-                        0x106080
-                    },
-                );
-            }
-
-            for system_palette in 0..4 {
-                led::set(
-                    SYSTEM_PALETTE_START + system_palette,
-                    if palette == system_palette {
-                        0x6060ff
-                    } else {
-                        0x101090
-                    },
-                );
-            }
-
+            super::selector(
+                CUSTOM_PALETTE_START..CUSTOM_PALETTE_START + 3,
+                palette.wrapping_sub(4),
+                0x70eeff,
+                0x106080,
+            );
+            super::selector(
+                SYSTEM_PALETTE_START..SYSTEM_PALETTE_START + 3,
+                palette,
+                0x6060ff,
+                0x101090,
+            );
             led::set(18, if palette == 3 { 0xffcc80 } else { 0x906010 });
         }
         #[cfg(not(feature = "rgb-color"))]

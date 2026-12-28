@@ -5,6 +5,8 @@ use super::super::UsbDeviceConfig;
 use super::super::control::{
     Ep0InCompletion, SetupAction, complete_ep0_in, control, handle_setup_request,
 };
+#[cfg(components_keyboard)]
+use super::super::keyboard::ENDPOINT as KEY_EP;
 use super::super::midi::{SysexReceiver, parse_usb_midi_packet};
 use super::super::queues::queues;
 use core::cell::UnsafeCell;
@@ -15,7 +17,7 @@ use stm32_metapac as pac;
 mod initialization;
 use initialization::Error as HardwareError;
 
-const EP_MAX_PACKET: usize = 64;
+const EP_MAX_PACKET: usize = 4 * super::super::queues::USB_EVENTS_PER_PACKET;
 
 static READY: AtomicBool = AtomicBool::new(false);
 static LAST_ERROR: AtomicU8 = AtomicU8::new(0);
@@ -32,6 +34,7 @@ fn fail_hardware(error: HardwareError) {
 
 struct OtgFsState {
     sysex_rx: SysexReceiver,
+    rx_paused: bool,
     pending_setup: Option<[u8; 8]>,
     ep0_status_in: bool,
 }
@@ -40,6 +43,7 @@ impl OtgFsState {
     const fn new() -> Self {
         Self {
             sysex_rx: SysexReceiver::new(),
+            rx_paused: false,
             pending_setup: None,
             ep0_status_in: false,
         }
@@ -59,6 +63,7 @@ pub fn init(cfg: &'static UsbDeviceConfig) {
     queues().clear();
     let state = unsafe { &mut *OTG_STATE.0.get() };
     state.sysex_rx.reset();
+    state.rx_paused = false;
     state.pending_setup = None;
     state.ep0_status_in = false;
 
@@ -143,6 +148,8 @@ fn poll_inner() -> Result<(), HardwareError> {
     Ok(())
 }
 
+#[inline(never)]
+#[cold]
 fn reset_core() -> Result<(), HardwareError> {
     let otg = pac::USB_OTG_FS;
     let Some(cfg) = control().cfg else {
@@ -152,6 +159,7 @@ fn reset_core() -> Result<(), HardwareError> {
     queues().clear();
     let state = unsafe { &mut *OTG_STATE.0.get() };
     state.sysex_rx.reset();
+    state.rx_paused = false;
     state.pending_setup = None;
     state.ep0_status_in = false;
 
@@ -177,6 +185,7 @@ fn reset_core() -> Result<(), HardwareError> {
     Ok(())
 }
 
+#[inline(never)]
 fn arm_ep0_setup() {
     let otg = pac::USB_OTG_FS;
     // SETUP reception reserves three 8-byte packets.
@@ -230,28 +239,19 @@ fn service_rx_fifo() -> Result<(), HardwareError> {
                 state.ep0_status_in = false;
             }
             pac::otg::vals::Pktstsd::OUT_DATA_RX => {
-                let mut buf = [0u8; EP_MAX_PACKET];
-                let len = bcnt.min(EP_MAX_PACKET);
-                let mut chunks = buf[..len].chunks_exact_mut(4);
-                for chunk in &mut chunks {
-                    let data = otg.fifo(0).read().0;
-                    chunk.copy_from_slice(&data.to_ne_bytes());
-                }
-                let rem = chunks.into_remainder();
-                if !rem.is_empty() {
-                    let data = otg.fifo(0).read().0;
-                    rem.copy_from_slice(&data.to_ne_bytes()[..rem.len()]);
-                }
-
-                if ep_num == 1 && control().configuration != 0 {
-                    let state = unsafe { &mut *OTG_STATE.0.get() };
-                    let q = queues();
-                    for chunk in buf[..len].chunks_exact(4) {
+                // Each USB MIDI event is exactly one FIFO word. Drain any
+                // short final word without forwarding an incomplete event.
+                let midi = ep_num == 1 && control().configuration != 0;
+                let state = unsafe { &mut *OTG_STATE.0.get() };
+                let q = queues();
+                for i in 0..bcnt.div_ceil(4) {
+                    let word = otg.fifo(0).read().0;
+                    if midi && i < bcnt / 4 {
                         parse_usb_midi_packet(
-                            chunk,
+                            &word.to_ne_bytes(),
                             &mut state.sysex_rx,
                             &mut |event| q.midi_rx.push(event),
-                            &mut |msg| q.sysex_rx.push(msg),
+                            &mut |port, data| q.sysex_rx.push_frame(port, data),
                         );
                     }
                 }
@@ -273,9 +273,26 @@ fn service_rx_fifo() -> Result<(), HardwareError> {
     Ok(())
 }
 
+// Only resume deliberately withheld transfers. Called after freeing
+// MIDI or SysEx space, with the USB interrupt masked.
+#[inline(never)]
+pub(crate) fn resume_paused_rx() {
+    if unsafe { (*OTG_STATE.0.get()).rx_paused } && READY.load(Ordering::Acquire) {
+        resume_rx();
+    }
+}
+
+#[inline(never)]
+fn reserve_rx_packet() -> bool {
+    let state = unsafe { &mut *OTG_STATE.0.get() };
+    state.rx_paused = !queues().can_receive_packet(state.sysex_rx.pending_bytes());
+    !state.rx_paused
+}
+
+#[inline(never)]
 fn resume_rx() {
     let otg = pac::USB_OTG_FS;
-    if control().configuration == 0 || otg.doepctl(1).read().epena() {
+    if control().configuration == 0 || otg.doepctl(1).read().epena() || !reserve_rx_packet() {
         return;
     }
 
@@ -348,6 +365,8 @@ fn service_out_endpoints() -> Result<(), HardwareError> {
     Ok(())
 }
 
+#[inline(never)]
+#[cold]
 fn process_setup(setup: [u8; 8]) -> Result<(), HardwareError> {
     let otg = pac::USB_OTG_FS;
 
@@ -370,6 +389,21 @@ fn process_setup(setup: [u8; 8]) -> Result<(), HardwareError> {
         }
         SetupAction::ConfigurationChanged(cfg) => {
             unsafe { &mut *OTG_STATE.0.get() }.ep0_status_in = true;
+            #[cfg(components_keyboard)]
+            {
+                // A fresh SET_CONFIGURATION must not replay old keyboard input.
+                cancel_keyboard_transfer()?;
+                otg.diepctl(KEY_EP).write(|w| {
+                    w.set_snak(true);
+                    if cfg != 0 {
+                        w.set_mpsiz(8);
+                        w.set_eptyp(pac::otg::vals::Eptyp::INTERRUPT);
+                        w.set_txfnum(KEY_EP as u8);
+                        w.set_sd0pid_sevnfrm(true);
+                        w.set_usbaep(true);
+                    }
+                });
+            }
             if cfg != 0 {
                 otg.diepctl(1).write(|w| {
                     w.set_mpsiz(64);
@@ -384,12 +418,14 @@ fn process_setup(setup: [u8; 8]) -> Result<(), HardwareError> {
                     w.set_pktcnt(1);
                     w.set_xfrsiz(64);
                 });
+                let ready = reserve_rx_packet();
                 otg.doepctl(1).write(|w| {
                     w.set_mpsiz(64);
                     w.set_eptyp(pac::otg::vals::Eptyp::BULK);
                     w.set_sd0pid_sevnfrm(true);
-                    w.set_cnak(true);
-                    w.set_epena(true);
+                    w.set_cnak(ready);
+                    w.set_snak(!ready);
+                    w.set_epena(ready);
                     w.set_usbaep(true);
                 });
 
@@ -451,10 +487,13 @@ fn deconfigure_data_endpoints() -> Result<(), HardwareError> {
     otg.diepint(1).write(|w| w.0 = 0xffff_ffff);
     otg.doepint(1).write(|w| w.0 = 0xffff_ffff);
     queues().clear();
-    unsafe { &mut *OTG_STATE.0.get() }.sysex_rx.reset();
+    let state = unsafe { &mut *OTG_STATE.0.get() };
+    state.sysex_rx.reset();
+    state.rx_paused = false;
     Ok(())
 }
 
+#[inline(never)]
 fn write_ep0_in(data: *const u8, len: usize) {
     let otg = pac::USB_OTG_FS;
 
@@ -485,6 +524,66 @@ fn write_ep0_in(data: *const u8, len: usize) {
     }
 }
 
+#[cfg(components_keyboard)]
+#[inline(never)]
+fn cancel_keyboard_transfer() -> Result<(), HardwareError> {
+    stop_in_endpoint(KEY_EP)?;
+    initialization::flush_tx(KEY_EP as u8)?;
+    pac::USB_OTG_FS.diepint(KEY_EP).write(|w| w.0 = 0xffff_ffff);
+    Ok(())
+}
+
+#[cfg(components_keyboard)]
+pub fn release_keyboard() {
+    cortex_m::interrupt::free(|_| {
+        let ctrl = control();
+        // An unpolled press can still be in the dedicated TX FIFO. Cancel
+        // it without resetting the endpoint's data toggle, then send all-up.
+        if ctrl.configuration != 0
+            && READY.load(Ordering::Acquire)
+            && pac::USB_OTG_FS.diepctl(KEY_EP).read().epena()
+        {
+            if let Err(error) = cancel_keyboard_transfer() {
+                fail_hardware(error);
+            }
+            ctrl.keyboard.send_release();
+        } else {
+            ctrl.keyboard.release_all();
+        }
+    });
+}
+
+// Poll EP2 on the 1 ms application tick. Only EP0 and MIDI need interrupt
+// service. The host can leave EP2 unpolled without blocking MIDI or scanning.
+#[cfg(components_keyboard)]
+pub fn keyboard_tick() {
+    cortex_m::interrupt::free(|_| {
+        let ctrl = control();
+        if ctrl.configuration == 0 || !READY.load(Ordering::Acquire) {
+            return;
+        }
+        let otg = pac::USB_OTG_FS;
+        let ready = !otg.diepctl(KEY_EP).read().epena();
+        let Some(report) = ctrl.keyboard.tick(ready) else {
+            return;
+        };
+        otg.diepint(KEY_EP).write(|w| w.set_xfrc(true));
+        otg.dieptsiz(KEY_EP).write(|w| {
+            w.set_pktcnt(1);
+            w.set_xfrsiz(8);
+        });
+        otg.diepctl(KEY_EP).modify(|w| {
+            w.set_cnak(true);
+            w.set_epena(true);
+        });
+        for &bytes in report.as_chunks::<4>().0 {
+            otg.fifo(KEY_EP)
+                .write_value(pac::otg::regs::Fifo(u32::from_le_bytes(bytes)));
+        }
+    });
+}
+
+#[inline(never)]
 pub fn pump_tx() {
     if !READY.load(Ordering::Acquire) {
         return;
@@ -502,21 +601,11 @@ pub fn pump_tx() {
     }
 
     let q = queues();
-    let mut payload = [0u8; EP_MAX_PACKET];
-    let mut count = 0;
-
-    while count + 4 <= EP_MAX_PACKET {
-        let Some(packet) = q.midi_tx.pop() else {
-            break;
-        };
-        payload[count..count + 4].copy_from_slice(&packet.data);
-        count += 4;
-    }
-
+    let count = q.midi_tx.len().min(EP_MAX_PACKET / 4);
     if count > 0 {
         otg.dieptsiz(1).write(|w| {
             w.set_pktcnt(1);
-            w.set_xfrsiz(count as _);
+            w.set_xfrsiz((count * 4) as _);
         });
         otg.diepctl(1).modify(|w| {
             w.set_cnak(true);
@@ -524,18 +613,10 @@ pub fn pump_tx() {
         });
 
         let fifo = otg.fifo(1);
-        let slice = &payload[..count];
-        let mut chunks = slice.chunks_exact(4);
-        for chunk in &mut chunks {
-            let val = u32::from_ne_bytes(chunk.try_into().unwrap());
-            fifo.write_value(pac::otg::regs::Fifo(val));
-        }
-        let rem = chunks.remainder();
-        if !rem.is_empty() {
-            let mut tmp = [0u8; 4];
-            tmp[..rem.len()].copy_from_slice(rem);
-            let val = u32::from_ne_bytes(tmp);
-            fifo.write_value(pac::otg::regs::Fifo(val));
+        // The queue cannot change between measuring and draining it.
+        for _ in 0..count {
+            let packet = q.midi_tx.pop().unwrap();
+            fifo.write_value(pac::otg::regs::Fifo(u32::from_ne_bytes(packet.data)));
         }
     }
 }

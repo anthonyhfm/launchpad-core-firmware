@@ -13,40 +13,25 @@ const SCAN_PHASE_LUT: [u8; 96] = [
     3, 1, 5, 0, 0, 4, 1, 5, 5, 2, 4, 1, 1, 3, 2, 4, 2, 4, 0, 3, 3, 2, 5, 0, 0, 3, 1, 5, 5, 0, 4, 1,
     1, 5, 2, 4, 4, 1, 3, 2, 3, 2, 4, 0, 0, 3, 2, 5, 5, 0, 3, 1, 1, 5, 0, 4, 4, 1, 5, 2, 2, 4, 1, 3,
 ];
-const SCAN_ROW_LUT: [u8; 96] = [
-    0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 3, 0, 1, 2, 3, 0, 1, 2,
-    3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1,
-    2, 3, 0, 1, 2, 3, 0, 1, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0,
-];
-const BRIGHTNESS_BASE_LUT: [u64; 11] = [
+const BRIGHTNESS_BASE_LUT: [u8; 11] = [
     0x8c, 0x81, 0x77, 0x6d, 0x62, 0x58, 0x4d, 0x43, 0x38, 0x2d, 0x22,
 ];
 
-const BRIGHTNESS_PHASE_LUT: [[u64; 6]; 11] = [
-    [0x0003, 0x0004, 0x0006, 0x000a, 0x0012, 0x0022],
-    [0x0004, 0x0006, 0x000a, 0x0012, 0x0022, 0x0042],
-    [0x0005, 0x0008, 0x000e, 0x001a, 0x0032, 0x0062],
-    [0x0006, 0x000a, 0x0012, 0x0022, 0x0042, 0x0082],
-    [0x0007, 0x000c, 0x0016, 0x002a, 0x0052, 0x00a2],
-    [0x0008, 0x000e, 0x001a, 0x0032, 0x0062, 0x00c2],
-    [0x0009, 0x0010, 0x001e, 0x003a, 0x0072, 0x00e2],
-    [0x000a, 0x0012, 0x0022, 0x0042, 0x0082, 0x0102],
-    [0x000b, 0x0014, 0x0026, 0x004a, 0x0092, 0x0122],
-    [0x000c, 0x0016, 0x002a, 0x0052, 0x00a2, 0x0142],
-    [0x000d, 0x0018, 0x002e, 0x005a, 0x00b2, 0x0162],
-];
-const ROW_MASK: [u16; 4] = [1 << 0, 1 << 1, 1 << 2, 1 << 10];
+// Each group of 24 PWM slots starts one row earlier.
+fn scan_row(slot: u8) -> u8 {
+    slot.wrapping_sub(slot / 24) & 3
+}
+
+const ROW_MASK: [u32; 4] = [1 << 0, 1 << 1, 1 << 2, 1 << 10];
+const ROWS: u32 = ROW_MASK[0] | ROW_MASK[1] | ROW_MASK[2] | ROW_MASK[3];
+
+fn active_low(pin: u8, enabled: bool) -> u32 {
+    1 << (pin + 16 * enabled as u8)
+}
 
 pub struct Grid<'d> {
-    pa1: Output<'d>,
-    pa4: Output<'d>,
-    pa8: Output<'d>,
-    pb0: Output<'d>,
-    pb1: Output<'d>,
-    pb2: Output<'d>,
-    pb8: Output<'d>,
-    pb10: Output<'d>,
-    pb12: Output<'d>,
+    // Keep ownership of the configured pins. Update each port together via BSRR.
+    _outputs: [Output<'d>; 9],
     scan_slot: u8,
     leds: Leds,
     buttons: Buttons,
@@ -74,23 +59,21 @@ impl<'d> Grid<'d> {
         let buttons = Buttons::new();
 
         Self {
-            pa1: Output::new(pa1, Level::Low, Speed::VeryHigh),
-            pa4: Output::new(pa4, Level::Low, Speed::VeryHigh),
-            pa8: Output::new(pa8, Level::High, Speed::VeryHigh),
-            pb0: Output::new(pb0, Level::High, Speed::VeryHigh),
-            pb1: Output::new(pb1, Level::High, Speed::VeryHigh),
-            pb2: Output::new(pb2, Level::High, Speed::VeryHigh),
-            pb8: Output::new(pb8, Level::High, Speed::VeryHigh),
-            pb10: Output::new(pb10, Level::High, Speed::VeryHigh),
-            pb12: Output::new(pb12, Level::High, Speed::VeryHigh),
+            _outputs: [
+                Output::new(pa1, Level::Low, Speed::VeryHigh),
+                Output::new(pa4, Level::Low, Speed::VeryHigh),
+                Output::new(pa8, Level::High, Speed::VeryHigh),
+                Output::new(pb0, Level::High, Speed::VeryHigh),
+                Output::new(pb1, Level::High, Speed::VeryHigh),
+                Output::new(pb2, Level::High, Speed::VeryHigh),
+                Output::new(pb8, Level::High, Speed::VeryHigh),
+                Output::new(pb10, Level::High, Speed::VeryHigh),
+                Output::new(pb12, Level::High, Speed::VeryHigh),
+            ],
             scan_slot: 0,
             leds,
             buttons,
         }
-    }
-
-    fn write_active_low(pin: &mut Output<'d>, low: bool) {
-        if low { pin.set_low() } else { pin.set_high() }
     }
 
     pub fn advance_slot(&mut self) {
@@ -101,7 +84,7 @@ impl<'d> Grid<'d> {
     }
 
     pub fn prepare_phase(&mut self) {
-        let row = SCAN_ROW_LUT[self.scan_slot as usize] as usize;
+        let row = scan_row(self.scan_slot) as usize;
         let phase = SCAN_PHASE_LUT[self.scan_slot as usize] as usize;
         let start = row * 8;
 
@@ -111,13 +94,11 @@ impl<'d> Grid<'d> {
         let mut txrx = [0u8; 8];
         txrx.copy_from_slice(&self.leds.fb[phase][start..start + 8]);
 
-        self.pa1.set_low();
-        self.pa4.set_high();
-
-        self.pb0.set_high();
-        self.pb1.set_high();
-        self.pb2.set_high();
-        self.pb10.set_high();
+        // Blank the rows while shifting the next plane into the latch.
+        pac::GPIOA
+            .bsrr()
+            .write_value(pac::gpio::regs::Bsrr((1 << 17) | (1 << 4)));
+        pac::GPIOB.bsrr().write_value(pac::gpio::regs::Bsrr(ROWS));
 
         spi2_transfer_8(&mut txrx);
 
@@ -125,29 +106,23 @@ impl<'d> Grid<'d> {
     }
 
     pub fn drive_phase(&mut self) {
-        let row = SCAN_ROW_LUT[self.scan_slot as usize] as usize;
+        let row = scan_row(self.scan_slot) as usize;
         let phase = SCAN_PHASE_LUT[self.scan_slot as usize];
         let phase_mask = 1u8 << phase;
 
-        Self::write_active_low(&mut self.pa8, (self.leds.overlay_b & phase_mask) != 0);
-        Self::write_active_low(&mut self.pb8, (self.leds.overlay_g & phase_mask) != 0);
-        Self::write_active_low(&mut self.pb12, (self.leds.overlay_r & phase_mask) != 0);
-
-        self.pa1.set_high();
-        self.pa4.set_low();
-
-        self.pb0.set_high();
-        self.pb1.set_high();
-        self.pb2.set_high();
-        self.pb10.set_high();
-
-        match ROW_MASK[row] {
-            x if x == (1 << 0) => self.pb0.set_low(),
-            x if x == (1 << 1) => self.pb1.set_low(),
-            x if x == (1 << 2) => self.pb2.set_low(),
-            x if x == (1 << 10) => self.pb10.set_low(),
-            _ => {}
-        }
+        let blue = active_low(8, self.leds.overlay_b & phase_mask != 0);
+        let green = active_low(8, self.leds.overlay_g & phase_mask != 0);
+        let red = active_low(12, self.leds.overlay_r & phase_mask != 0);
+        pac::GPIOA.bsrr().write_value(pac::gpio::regs::Bsrr(blue));
+        pac::GPIOB
+            .bsrr()
+            .write_value(pac::gpio::regs::Bsrr(green | red));
+        pac::GPIOA
+            .bsrr()
+            .write_value(pac::gpio::regs::Bsrr((1 << 1) | (1 << 20)));
+        pac::GPIOB
+            .bsrr()
+            .write_value(pac::gpio::regs::Bsrr(ROW_MASK[row] << 16));
     }
 
     pub fn frame_complete(&self) -> bool {
@@ -187,12 +162,13 @@ impl<'d> Grid<'d> {
     }
 
     pub fn prepare_delay_us(&self) -> u64 {
-        BRIGHTNESS_BASE_LUT[self.brightness_index()]
+        u64::from(BRIGHTNESS_BASE_LUT[self.brightness_index()])
     }
 
     pub fn drive_delay_us(&self) -> u64 {
         let phase = SCAN_PHASE_LUT[self.scan_slot as usize] as usize;
-        BRIGHTNESS_PHASE_LUT[self.brightness_index()][phase]
+        // A two-microsecond offset plus a binary-weighted dwell time.
+        (2 + ((self.brightness_index() + 1) << phase)) as u64
     }
 
     fn brightness_index(&self) -> usize {
@@ -221,18 +197,16 @@ fn init_spi2_matrix(
         pac::RCC.apb1rstr().modify(|w| w.set_spi2rst(false));
     });
 
-    for pin in [13, 14, 15] {
-        pac::GPIOB
-            .moder()
-            .modify(|w| w.set_moder(pin, pac::gpio::vals::Moder::ALTERNATE));
-        pac::GPIOB
-            .ospeedr()
-            .modify(|w| w.set_ospeedr(pin, pac::gpio::vals::Ospeedr::VERY_HIGH_SPEED));
-        pac::GPIOB
-            .pupdr()
-            .modify(|w| w.set_pupdr(pin, pac::gpio::vals::Pupdr::FLOATING));
-        pac::GPIOB.afr(pin / 8).modify(|w| w.set_afr(pin % 8, 5));
-    }
+    // PB13..15 are SPI2 SCK, MISO and MOSI. All use AF5.
+    const SPI_PINS: u32 = 0x3f << 26;
+    pac::GPIOB
+        .moder()
+        .modify(|w| w.0 = (w.0 & !SPI_PINS) | (0x2a << 26));
+    pac::GPIOB.ospeedr().modify(|w| w.0 |= SPI_PINS);
+    pac::GPIOB.pupdr().modify(|w| w.0 &= !SPI_PINS);
+    pac::GPIOB
+        .afr(1)
+        .modify(|w| w.0 = (w.0 & 0x000f_ffff) | 0x5550_0000);
 
     // Mirrors Embassy's blocking SPI configuration: mode 0, MSB first, 8-bit full duplex.
     // APB1 runs at 42 MHz, so DIV4 is the closest hardware rate to the previous 10 MHz request.
@@ -255,14 +229,17 @@ fn init_spi2_matrix(
 
 #[inline(always)]
 fn spi2_transfer_8(data: &mut [u8; 8]) {
-    let dr = pac::SPI2.dr().as_ptr() as *mut u8;
-
     for byte in data {
-        while !pac::SPI2.sr().read().txe() {}
-        unsafe { core::ptr::write_volatile(dr, *byte) };
-        while !pac::SPI2.sr().read().rxne() {}
-        *byte = unsafe { core::ptr::read_volatile(dr) };
+        *byte = exchange_byte(*byte);
     }
-
     while pac::SPI2.sr().read().bsy() {}
+}
+
+#[inline(never)]
+fn exchange_byte(byte: u8) -> u8 {
+    let dr = pac::SPI2.dr().as_ptr() as *mut u8;
+    while !pac::SPI2.sr().read().txe() {}
+    unsafe { core::ptr::write_volatile(dr, byte) };
+    while !pac::SPI2.sr().read().rxne() {}
+    unsafe { core::ptr::read_volatile(dr) }
 }

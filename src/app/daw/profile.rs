@@ -14,7 +14,6 @@ pub enum Page {
     Projects,
     Drums,
     Keys,
-    User,
 }
 
 pub const fn modern(model: Model) -> bool {
@@ -52,12 +51,11 @@ pub fn page_button(model: Model, index: u8) -> Option<Page> {
         (Model::ProMk3, 93) | (Model::X | Model::MiniMk3, 95) => Some(Session),
         (Model::ProMk3, 94) | (Model::X, 96) => Some(Note),
         (Model::ProMk3, 95) => Some(Chord),
-        (Model::ProMk3, 96) | (Model::X, 97) => Some(Custom),
+        (Model::ProMk3, 96) | (Model::X, 97) | (Model::MiniMk3, 98) => Some(Custom),
         (Model::ProMk3, 97) => Some(Sequencer),
         (Model::ProMk3, 98) => Some(Projects),
         (Model::MiniMk3, 96) => Some(Drums),
         (Model::MiniMk3, 97) => Some(Keys),
-        (Model::MiniMk3, 98) => Some(User),
         _ => None,
     }
 }

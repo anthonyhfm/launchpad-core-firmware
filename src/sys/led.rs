@@ -396,6 +396,7 @@ pub fn tempo_stop() {
     });
 }
 
+#[inline(never)]
 fn update_base(index: u8, color: LedColor) {
     if !is_valid_index(index) {
         return;

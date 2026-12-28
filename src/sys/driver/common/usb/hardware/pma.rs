@@ -409,7 +409,7 @@ fn process_rx_packets(buf: &[u8]) {
             chunk,
             &mut pma.sysex_rx,
             &mut |event| q.midi_rx.push(event),
-            &mut |msg| q.sysex_rx.push(msg),
+            &mut |port, data| q.sysex_rx.push_frame(port, data),
         );
     }
 }
