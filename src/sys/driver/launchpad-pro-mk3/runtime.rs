@@ -10,13 +10,11 @@ use embassy_stm32::Peri;
 use embedded_hal_nb::nb;
 use embedded_hal_nb::serial::Read;
 
-use crate::sys::driver::common::storage::ExtFlash;
 use super::input_filter::{
     M0InputFilter, PAD_COUNT as M0_PAD_COUNT, PAD_PRESS_THRESHOLDS as M0_PAD_PRESS_THRESHOLDS,
 };
 use super::led::LedSystem;
 use super::map::{BUTTON_REMAP, BUTTON_REMAP_SIZE, LED_REMAP_SIZE};
-use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
 use crate::app::SurfaceEvent;
 use crate::sys::driver::Driver;
 use crate::sys::settings;
@@ -143,7 +141,6 @@ impl M0ButtonFrame {
 pub struct RuntimeDriver {
     link: M0Link,
     leds: LedSystem,
-    flash: ExtFlash<'static>,
     brightness: u8,
     m0_firmware_kind: u8,
     m0_firmware_status: M0FirmwareStatus,
@@ -158,13 +155,11 @@ impl RuntimeDriver {
         reset: Peri<'static, peripherals::PA6>,
         setup: Peri<'static, peripherals::PA2>,
         shift: Peri<'static, peripherals::PA3>,
-        flash: ExtFlash<'static>,
     ) -> Self {
         let link = M0Link::new(uart5, rx, tx, boot0, reset, setup, shift);
         Self {
             link,
             leds: LedSystem::new_legacy(),
-            flash,
             brightness: 7,
             m0_firmware_kind: M0_FW_UNKNOWN,
             m0_firmware_status: M0FirmwareStatus::unknown(),
@@ -259,24 +254,6 @@ impl Driver for RuntimeDriver {
         let _ = super::usb::enqueue_tx_message(port.as_cable(), data);
     }
 
-    fn flash_size(&mut self) -> u32 {
-        self.flash.capacity() as u32
-    }
-
-    fn read_flash(&mut self, offset: u32, data: &mut [u8]) {
-        if self.flash.read(offset, data).is_err() {
-            data.fill(0xff);
-        }
-    }
-
-    fn write_flash(&mut self, offset: u32, data: &[u8]) {
-        let _ = self.flash.write(offset, data);
-    }
-
-    fn prepare_settings_storage(&mut self, wire_size: usize, validate: fn(&[u8]) -> bool) {
-        let _ = self.flash.migrate_legacy_settings(wire_size, validate);
-    }
-
     fn device_id(&self) -> u8 {
         35
     }
@@ -290,12 +267,7 @@ impl Driver for RuntimeDriver {
     }
 
     fn flash_info(&mut self) -> Option<FlashInfo> {
-        let info = self.flash.info();
-        Some(FlashInfo {
-            present: info.present,
-            jedec_id: info.jedec_id,
-            status1: info.status1,
-        })
+        crate::storage::flash_info()
     }
 
     fn roadrunner_stats(&mut self) -> Option<Option<RoadrunnerStats>> {

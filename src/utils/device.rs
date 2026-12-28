@@ -39,28 +39,13 @@ impl Model {
         }
     }
 
+    #[inline(never)]
     pub fn valid_index(self, index: u8) -> bool {
-        if is_grid(index) {
-            return true;
-        }
         match self {
-            Self::ProMk3 => {
-                (1..=8).contains(&index)
-                    || (101..=108).contains(&index)
-                    || (10..=90).contains(&index) && index % 10 == 0
-                    || (19..=89).contains(&index) && index % 10 == 9
-                    || (91..=99).contains(&index)
-            }
-            Self::Pro => {
-                (1..=8).contains(&index)
-                    || (10..=80).contains(&index) && index % 10 == 0
-                    || (19..=89).contains(&index) && index % 10 == 9
-                    || (91..=99).contains(&index)
-            }
-            Self::Mk2 | Self::Basic => {
-                (91..=98).contains(&index) || (19..=89).contains(&index) && index % 10 == 9
-            }
-            _ => (91..=99).contains(&index) || (19..=89).contains(&index) && index % 10 == 9,
+            Self::X | Self::MiniMk3 => (11..=99).contains(&index) && index % 10 != 0,
+            Self::Mk2 | Self::Basic => (11..=98).contains(&index) && index % 10 != 0,
+            Self::Pro => (1..=99).contains(&index) && index != 9 && index != 90,
+            Self::ProMk3 => (1..=108).contains(&index) && index != 9 && index != 100,
         }
     }
 
@@ -105,6 +90,9 @@ impl Model {
     }
 
     pub fn physical_index(self, wire: u8, cc: bool) -> Option<u8> {
+        if !cc && self != Self::Mk2 {
+            return is_grid(wire).then_some(wire);
+        }
         let index = if self == Self::Mk2 && cc {
             self.legacy_top_cc_index(wire).unwrap_or(wire)
         } else {
@@ -114,6 +102,7 @@ impl Model {
     }
 }
 
+#[inline(never)]
 pub fn is_grid(index: u8) -> bool {
-    (1..=8).contains(&(index / 10)) && (1..=8).contains(&(index % 10))
+    (11..=88).contains(&index) && (1..=8).contains(&(index % 10))
 }

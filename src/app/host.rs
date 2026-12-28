@@ -68,6 +68,7 @@ impl AppHost {
         }
     }
 
+    #[inline(never)]
     fn active_app_mut(&mut self) -> &mut dyn App {
         match self.current {
             #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
@@ -150,6 +151,7 @@ impl AppHost {
     }
 
     // DAW follows physical labels; Setup rotates only its main grid.
+    #[inline(never)]
     fn to_canonical_index(&self, raw_index: u8) -> u8 {
         #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
         if matches!(self.current, AppId::Note | AppId::Scale) {
@@ -181,6 +183,11 @@ impl AppHost {
         }
 
         if Self::handle_led_tempo_event(&event) {
+            return;
+        }
+
+        if self.current == AppId::Performance {
+            self.performance.on_midi(event);
             return;
         }
 

@@ -90,3 +90,17 @@ pub(super) const PRESETS: [&[u8]; 16] = [
     WHOLE_TONE,
     HIRAJOSHI,
 ];
+
+pub(super) const MASKS: [u16; PRESETS.len()] = {
+    let mut masks = [0; PRESETS.len()];
+    let mut i = 0;
+    while i < PRESETS.len() {
+        let mut j = 0;
+        while j < PRESETS[i].len() {
+            masks[i] |= 1 << PRESETS[i][j];
+            j += 1;
+        }
+        i += 1;
+    }
+    masks
+};

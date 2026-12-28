@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2025-2026 Anthony Hofmeister
+
+set -eu
+cd "$(dirname "$0")/.."
+out=target/storage-tests
+mkdir -p "$out"
+for model in x mini-mk3 pro-mk3; do
+    if [ "$model" = mini-mk3 ]; then set --; else set -- --cfg 'feature="pad-trigger-threshold"'; fi
+    rustc --edition 2024 --test -O -C debug-assertions=yes --cfg corefs \
+        --cfg "feature=\"launchpad-$model\"" "$@" tests/storage/nor.rs -o "$out/$model"
+    "$out/$model" --test-threads=1
+done
+rustc --edition 2024 --test tests/storage/stub.rs -o "$out/stub"
+"$out/stub"
+rustc --edition 2024 --test -O -C debug-assertions=yes --cfg corefs \
+    --cfg 'feature="launchpad-pro"' --cfg 'feature="pad-trigger-threshold"' \
+    tests/storage/pro.rs -o "$out/pro"
+"$out/pro" --test-threads=1
+rustc --edition 2024 --test --cfg corefs tests/usb_reenumeration.rs -o "$out/usb"
+"$out/usb"

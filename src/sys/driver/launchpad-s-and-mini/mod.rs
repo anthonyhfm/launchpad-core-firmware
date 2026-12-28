@@ -47,6 +47,7 @@ fn main() -> ! {
         let runtime = &mut *core::ptr::addr_of_mut!(RUNTIME);
         runtime.set_surface(surface as *mut Surface);
         driver::install(runtime);
+        crate::sys::settings::load();
         (&mut *core::ptr::addr_of_mut!(APP_HOST)).init();
     }
 

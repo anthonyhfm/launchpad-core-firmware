@@ -4,17 +4,15 @@
 use super::grid::Grid;
 use super::usb;
 use crate::sys::driver::Driver;
-use crate::sys::driver::common::storage::Flash;
 use crate::sys::midi::MidiPort;
 
 pub struct RuntimeDriver {
     grid: *mut Grid,
-    flash: Flash,
 }
 
 impl RuntimeDriver {
-    pub fn new(grid: &mut Grid, flash: Flash) -> Self {
-        Self { grid, flash }
+    pub fn new(grid: &mut Grid) -> Self {
+        Self { grid }
     }
 
     fn grid(&mut self) -> &mut Grid {
@@ -50,18 +48,6 @@ impl Driver for RuntimeDriver {
                 let _ = usb::enqueue_tx_message(port.as_cable(), data);
             }
         }
-    }
-
-    fn flash_size(&mut self) -> u32 {
-        self.flash.settings_size()
-    }
-
-    fn read_flash(&mut self, offset: u32, data: &mut [u8]) {
-        self.flash.read_settings(offset, data);
-    }
-
-    fn write_flash(&mut self, offset: u32, data: &[u8]) {
-        self.flash.write_settings(offset, data);
     }
 
     fn device_id(&self) -> u8 {

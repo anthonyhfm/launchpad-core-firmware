@@ -8,14 +8,8 @@ const NOTE: u32 = 0x4fff5f;
 const SELECTED: u32 = 0xdfdf6f;
 const SEQUENTIAL: u8 = 1;
 
-fn choice(pad: u8) -> usize {
-    // Both selectors number their upper row first.
-    let row_offset = if pad < 20 || (31..=38).contains(&pad) {
-        8
-    } else {
-        0
-    };
-    (row_offset + pad % 10 - 1) as usize
+fn choice(i: usize) -> usize {
+    (i & 15) ^ 8
 }
 
 impl NoteApp {
@@ -122,19 +116,19 @@ impl NoteApp {
         let width = self.width[self.scale_only as usize];
         for i in 0..64 {
             let p = index(i);
-            let color = match p {
-                81..=85 if p - 80 == width => SELECTED,
-                81..=85 if self.scale_only => 0x7f1f00,
-                81..=85 => 0x3f3f3f,
-                88 => {
+            let color = match i {
+                56..=60 if p - 80 == width => SELECTED,
+                56..=60 if self.scale_only => 0x7f1f00,
+                56..=60 => 0x3f3f3f,
+                63 => {
                     if self.scale_only {
                         0x00ff5f
                     } else {
                         0x3f0000
                     }
                 }
-                31..=38 | 41..=48 => {
-                    if choice(p) == self.scale {
+                16..=31 => {
+                    if choice(i) == self.scale {
                         if cfg!(feature = "launchpad-pro-mk3") {
                             0xffffff
                         } else {
@@ -144,18 +138,18 @@ impl NoteApp {
                         0x002f3f
                     }
                 }
-                11..=18 | 21..=28 => {
-                    if choice(p) == self.config.channel as usize {
+                0..=15 => {
+                    if choice(i) == self.config.channel as usize {
                         0xffff00
                     } else {
                         0x3f3f00
                     }
                 }
-                _ => PIANO.iter().position(|&k| k == p).map_or(0, |k| {
-                    if k == self.root as usize {
+                _ => piano_key(p).map_or(0, |k| {
+                    if k == self.root {
                         0xff3fff
                     } else {
-                        self.key_color(k as u8, 0x3f3f3f)
+                        self.key_color(k, 0x3f3f3f)
                     }
                 }),
             };
@@ -164,18 +158,19 @@ impl NoteApp {
     }
 
     pub(super) fn configure(&mut self, p: u8) {
-        match p {
-            81..=85 => self.width[self.scale_only as usize] = p - 80,
-            88 => self.toggle_scale(),
-            31..=38 | 41..=48 => self.scale = choice(p),
-            11..=18 | 21..=28 => {
-                self.set_channel(choice(p));
+        let i = slot(p);
+        match i {
+            56..=60 => self.width[self.scale_only as usize] = p - 80,
+            63 => self.toggle_scale(),
+            16..=31 => self.scale = choice(i),
+            0..=15 => {
+                self.set_channel(choice(i));
             }
             _ => {
-                let Some(k) = PIANO.iter().position(|&k| k == p) else {
+                let Some(k) = piano_key(p) else {
                     return;
                 };
-                self.root = k as u8;
+                self.root = k;
                 if self.pitch(0) == OFF && self.octave > 0 {
                     self.octave -= 1;
                 }

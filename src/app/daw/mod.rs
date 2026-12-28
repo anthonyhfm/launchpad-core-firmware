@@ -38,7 +38,7 @@ impl Light {
         pulsing: false,
     };
 
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    #[inline(never)]
     fn palette(&mut self, channel: u8, value: u8) {
         let rgb = led::novation_rgb(value);
         match channel {
@@ -109,8 +109,7 @@ impl DawApp {
     }
 
     fn reset(&mut self) {
-        self.release_all();
-        self.stop();
+        self.release(false);
         #[cfg(feature = "launchpad-mk2")]
         self.scroll.start(&[]);
         self.enabled = false;
@@ -140,24 +139,34 @@ impl DawApp {
         )
     }
 
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    #[inline(never)]
     fn send(&self, index: u8, value: u8) {
         let (status, address) = self.surface_message(index);
         driver::send_midi(MidiPort::Daw, &[status, address, value]);
     }
 
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
-    fn release_all(&mut self) {
+    #[inline(never)]
+    fn release(&mut self, keep_navigation: bool) {
         #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
         if self.visible && self.page == Page::Note {
             self.note.on_exit();
         }
         for index in 0..128 {
-            if self.held[index] {
-                self.send(index as u8, 0);
-                self.held[index] = false;
+            if !self.held[index] {
+                continue;
             }
+            let pad = index as u8;
+            if keep_navigation
+                && (profile::page_button(MODEL, pad).is_some()
+                    || (MODEL == Model::X && pad == 98)
+                    || (MODEL == Model::ProMk3 && pad == 90))
+            {
+                continue;
+            }
+            self.send(pad, 0);
+            self.held[index] = false;
         }
+        self.stop();
     }
 
     fn change_view(&mut self, page: Page, layout: u8, subpage: u8, bank: Option<u8>) {
@@ -165,22 +174,7 @@ impl DawApp {
             return;
         }
 
-        #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
-        if self.visible && self.page == Page::Note {
-            self.note.on_exit();
-        }
-        for index in 0..128 {
-            if self.held[index]
-                && profile::page_button(MODEL, index as u8).is_none()
-                && !(MODEL == Model::X && index == 98)
-                && !(MODEL == Model::ProMk3 && index == 90)
-            {
-                self.send(index as u8, 0);
-                self.held[index] = false;
-            }
-        }
-
-        self.stop();
+        self.release(true);
         self.page = page;
         self.layout = layout;
         self.subpage = subpage;
@@ -210,7 +204,7 @@ impl DawApp {
         self.change_view(page, layout, 0, None);
     }
 
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    #[inline(never)]
     fn reply(&self, command: u8, payload: &[u8]) {
         let Some(product) = MODEL.product() else {
             return;
@@ -234,12 +228,7 @@ impl DawApp {
                 let mut p = [0; 34];
                 p[1] = b.horizontal as u8;
                 for (i, f) in b.faders.iter().enumerate() {
-                    p[2 + i * 4..6 + i * 4].copy_from_slice(&[
-                        i as u8,
-                        f.bipolar as u8,
-                        f.cc,
-                        f.colour,
-                    ]);
+                    p[2 + i * 4..6 + i * 4].copy_from_slice(&f.descriptor(i as u8));
                 }
                 self.reply(1, &p);
             }
@@ -300,13 +289,11 @@ impl DawApp {
             }
             Command::Query(cmd) => self.query(cmd),
             Command::Performance => {
-                self.release_all();
-                self.stop();
+                self.release(false);
                 switch = Some(AppId::Performance);
             }
             Command::Live(false) => {
-                self.release_all();
-                self.stop();
+                self.release(false);
                 switch = Some(AppId::Programmer);
             }
             Command::Live(true) => {
@@ -318,6 +305,102 @@ impl DawApp {
                     switch = Some(AppId::Daw);
                 }
             }
+            Command::Layout(layout, subpage) => {
+                if (MODEL == Model::ProMk3 && layout == 0x11)
+                    || (profile::modern(MODEL) && layout == 0x7f)
+                    || (MODEL == Model::Pro && layout == 3)
+                {
+                    self.release(false);
+                    switch = Some(AppId::Programmer);
+                } else if profile::modern(MODEL)
+                    && !self.enabled
+                    && (layout == 0
+                        || (MODEL == Model::ProMk3 && layout == 1)
+                        || (MODEL != Model::ProMk3 && layout == 0x0d))
+                {
+                    return (true, None);
+                } else {
+                    if !profile::modern(MODEL) {
+                        self.enabled = true;
+                    }
+                    let (page, bank) = match (MODEL, layout) {
+                        (Model::ProMk3, 1) => (Page::Session, Some(subpage)),
+                        (Model::X | Model::MiniMk3, 0x0d) => (Page::Session, Some(0)),
+                        (Model::Mk2, 4 | 5) | (Model::Pro, 2) => (Page::Session, Some(0)),
+                        (_, 0) => (Page::Session, None),
+                        (Model::ProMk3, 2) => (Page::Chord, None),
+                        (Model::ProMk3, 3) => (Page::Custom, None),
+                        (Model::ProMk3, 4 | 5) | (Model::X, 1) => (Page::Note, None),
+                        (Model::ProMk3, 7) => (Page::Sequencer, None),
+                        (Model::ProMk3, 0x0d) => (Page::Projects, None),
+                        (Model::MiniMk3, 4) => (Page::Drums, None),
+                        (Model::MiniMk3, 5) => (Page::Keys, None),
+                        (Model::MiniMk3, 6) => (Page::User, None),
+                        _ => (Page::Custom, None),
+                    };
+                    if MODEL == Model::Pro && layout == 2 {
+                        if let Some(b) = self.banks.first_mut() {
+                            for f in &mut b.faders {
+                                f.colour = 0;
+                            }
+                        }
+                    }
+                    self.change_view(page, layout, subpage, bank);
+                    switch = Some(AppId::Daw);
+                }
+            }
+            Command::Faders(bank, horizontal, entries) => {
+                let b = &mut self.banks[bank as usize];
+                if b.horizontal != horizontal {
+                    b.stop();
+                }
+                b.horizontal = horizontal;
+                for e in entries.chunks_exact(4) {
+                    let f = &mut b.faders[e[0] as usize];
+                    f.stop();
+                    f.bipolar = e[1] != 0;
+                    f.cc = e[2];
+                    f.colour = e[3];
+                    f.value = self.cc_values[e[2] as usize];
+                }
+            }
+            Command::Stop(bank) => self.banks[bank as usize].stop(),
+            Command::SessionColours(a, b) => self.session_colours = [a, b],
+            Command::Clear(notes, cc) => {
+                for i in 0..128 {
+                    if if MODEL.is_cc(i as u8) { cc } else { notes } {
+                        self.session_framebuffer[i] = Light::OFF;
+                    }
+                }
+            }
+            Command::Lights(mut p) => {
+                while !p.is_empty() {
+                    let len = match p[0] {
+                        0 | 2 => 3,
+                        1 => 4,
+                        _ => 5,
+                    };
+                    if MODEL.valid_index(p[1]) {
+                        let light = &mut self.session_framebuffer[p[1] as usize];
+                        match p[0] {
+                            0 => light.palette(0, p[2]),
+                            1 => {
+                                light.palette(0, p[3]);
+                                light.palette(1, p[2]);
+                            }
+                            2 => light.palette(2, p[2]),
+                            _ => {
+                                *light = Light {
+                                    base: [p[2] >> 1, p[3] >> 1, p[4] >> 1],
+                                    ..Light::OFF
+                                }
+                            }
+                        }
+                    }
+                    p = &p[len..];
+                }
+            }
+            _ if profile::modern(MODEL) => return (false, None),
             Command::LegacyChallenge(challenge) => {
                 self.reply(0x40, &protocol::legacy_challenge_reply(challenge));
                 if MODEL == Model::Mk2 {
@@ -389,66 +472,6 @@ impl DawApp {
                 self.change_view(Page::Session, layout, 0, faders.then_some(0));
                 switch = Some(AppId::Daw);
             }
-            Command::Layout(layout, subpage) => {
-                if (MODEL == Model::ProMk3 && layout == 0x11)
-                    || (profile::modern(MODEL) && layout == 0x7f)
-                    || (MODEL == Model::Pro && layout == 3)
-                {
-                    self.release_all();
-                    self.stop();
-                    switch = Some(AppId::Programmer);
-                } else if profile::modern(MODEL)
-                    && !self.enabled
-                    && (layout == 0
-                        || (MODEL == Model::ProMk3 && layout == 1)
-                        || (MODEL != Model::ProMk3 && layout == 0x0d))
-                {
-                    return (true, None);
-                } else {
-                    if !profile::modern(MODEL) {
-                        self.enabled = true;
-                    }
-                    let (page, bank) = match (MODEL, layout) {
-                        (Model::ProMk3, 1) => (Page::Session, Some(subpage)),
-                        (Model::X | Model::MiniMk3, 0x0d) => (Page::Session, Some(0)),
-                        (Model::Mk2, 4 | 5) | (Model::Pro, 2) => (Page::Session, Some(0)),
-                        (_, 0) => (Page::Session, None),
-                        (Model::ProMk3, 2) => (Page::Chord, None),
-                        (Model::ProMk3, 3) => (Page::Custom, None),
-                        (Model::ProMk3, 4 | 5) | (Model::X, 1) => (Page::Note, None),
-                        (Model::ProMk3, 7) => (Page::Sequencer, None),
-                        (Model::ProMk3, 0x0d) => (Page::Projects, None),
-                        (Model::MiniMk3, 4) => (Page::Drums, None),
-                        (Model::MiniMk3, 5) => (Page::Keys, None),
-                        (Model::MiniMk3, 6) => (Page::User, None),
-                        _ => (Page::Custom, None),
-                    };
-                    if MODEL == Model::Pro && layout == 2 {
-                        if let Some(b) = self.banks.first_mut() {
-                            for f in &mut b.faders {
-                                f.colour = 0;
-                            }
-                        }
-                    }
-                    self.change_view(page, layout, subpage, bank);
-                    switch = Some(AppId::Daw);
-                }
-            }
-            Command::Faders(bank, horizontal, entries) => {
-                let b = &mut self.banks[bank as usize];
-                if b.horizontal != horizontal {
-                    b.stop();
-                }
-                b.horizontal = horizontal;
-                for e in entries.chunks_exact(4) {
-                    let f = &mut b.faders[e[0] as usize];
-                    f.stop();
-                    f.bipolar = e[1] != 0;
-                    f.cc = e[2];
-                    f.colour = e[3];
-                    f.value = self.cc_values[e[2] as usize];
-                }
-            }
             Command::LegacyFaders(entries) => {
                 if self.bank.is_none()
                     || MODEL == Model::Mk2
@@ -468,42 +491,6 @@ impl DawApp {
                     f.cc = 21 + e[0];
                     f.colour = e[2];
                     f.value = e[3];
-                }
-            }
-            Command::Stop(bank) => self.banks[bank as usize].stop(),
-            Command::SessionColours(a, b) => self.session_colours = [a, b],
-            Command::Clear(notes, cc) => {
-                for i in 0..128 {
-                    if if MODEL.is_cc(i as u8) { cc } else { notes } {
-                        self.session_framebuffer[i] = Light::OFF;
-                    }
-                }
-            }
-            Command::Lights(mut p) => {
-                while !p.is_empty() {
-                    let len = match p[0] {
-                        0 | 2 => 3,
-                        1 => 4,
-                        _ => 5,
-                    };
-                    if MODEL.valid_index(p[1]) {
-                        let light = &mut self.session_framebuffer[p[1] as usize];
-                        match p[0] {
-                            0 => light.palette(0, p[2]),
-                            1 => {
-                                light.palette(0, p[3]);
-                                light.palette(1, p[2]);
-                            }
-                            2 => light.palette(2, p[2]),
-                            _ => {
-                                *light = Light {
-                                    base: [p[2] >> 1, p[3] >> 1, p[4] >> 1],
-                                    ..Light::OFF
-                                }
-                            }
-                        }
-                    }
-                    p = &p[len..];
                 }
             }
             #[cfg(feature = "launchpad-mk2")]
@@ -629,6 +616,21 @@ impl DawApp {
         }
     }
 
+    #[inline(never)]
+    fn update_fader(f: &mut fader::Fader, channel: u8, cc: u8, value: u8) {
+        if f.cc == cc {
+            if channel == 5 {
+                f.colour = value;
+                if f.colour == 0 {
+                    f.stop();
+                }
+            } else if MODEL != Model::Pro || !f.moving() {
+                f.stop();
+                f.value = value;
+            }
+        }
+    }
+
     pub fn receive_midi(&mut self, event: MidiEvent) {
         if event.port != MidiPort::Daw || event.data1 > 127 || event.data2 > 127 {
             return;
@@ -650,17 +652,7 @@ impl DawApp {
             }
             for b in &mut self.banks {
                 for f in &mut b.faders {
-                    if f.cc == event.data1 {
-                        if channel == 5 {
-                            f.colour = event.data2;
-                            if f.colour == 0 {
-                                f.stop();
-                            }
-                        } else if MODEL != Model::Pro || !f.moving() {
-                            f.stop();
-                            f.value = event.data2;
-                        }
-                    }
+                    Self::update_fader(f, channel, event.data1, event.data2);
                 }
             }
             self.render_faders();
@@ -727,13 +719,13 @@ impl DawApp {
         }
     }
 
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    #[inline(never)]
     fn render_index(&self, index: u8) {
         #[cfg(feature = "launchpad-mk2")]
         if self.scroll.active() && index < 90 {
             return;
         }
-        if !self.visible || !MODEL.valid_index(index) {
+        if !self.visible {
             return;
         }
         if let Some(page) = profile::page_button(MODEL, index) {
@@ -790,7 +782,7 @@ impl DawApp {
             Self::render_fader(b.horizontal, i, f);
         }
     }
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    #[inline(never)]
     fn render_fader(horizontal: bool, i: usize, f: &fader::Fader) {
         let colour = led::novation_rgb(f.colour);
         let position = i32::from(f.position());
@@ -805,13 +797,16 @@ impl DawApp {
             led::daw_raw(index, rgb, None, false);
         }
     }
+    #[inline(never)]
     fn render(&mut self) {
         if !self.visible {
             return;
         }
         led::clear();
         for i in 0..128 {
-            self.render_index(i);
+            if MODEL.valid_index(i) {
+                self.render_index(i);
+            }
         }
         self.render_faders();
         #[cfg(feature = "launchpad-mk2")]
@@ -840,8 +835,7 @@ impl App for DawApp {
     }
 
     fn on_exit(&mut self) {
-        self.release_all();
-        self.stop();
+        self.release(false);
         #[cfg(feature = "launchpad-mk2")]
         self.scroll.start(&[]);
         self.visible = false;

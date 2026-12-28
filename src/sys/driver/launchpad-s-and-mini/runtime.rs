@@ -56,16 +56,6 @@ impl Driver for RuntimeDriver {
         }
     }
 
-    fn flash_size(&mut self) -> u32 {
-        0
-    }
-
-    fn read_flash(&mut self, _offset: u32, data: &mut [u8]) {
-        data.fill(0xff);
-    }
-
-    fn write_flash(&mut self, _offset: u32, _data: &[u8]) {}
-
     fn device_id(&self) -> u8 {
         DEVICE_ID
     }

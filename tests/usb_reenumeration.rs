@@ -359,3 +359,16 @@ fn reset_discards_partial_sysex_on_every_cable() {
         );
     }
 }
+
+#[cfg(corefs)]
+#[test]
+fn palette_reply_fits_one_usb_queue_submission() {
+    let mut reply = [23; 134];
+    reply[..5].copy_from_slice(&[0xf0, 0x52, 0, 1, 0]);
+    reply[133] = 0xf7;
+    let mut out = [midi::UsbMidiPacket::empty(); midi::MIDI_TX_MAX_PACKET_COUNT];
+    let count = midi::encode_usb_midi_packets(1, &reply, &mut out).unwrap();
+    assert_eq!(count, 45);
+    assert!(count < queues::MIDI_TX_QUEUE_SIZE);
+    assert_eq!(out[44].data, [0x16, 23, 0xf7, 0]);
+}

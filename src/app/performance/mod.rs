@@ -55,6 +55,7 @@ impl App for PerformanceApp {
         driver::send_midi(MidiPort::Midi, &[0x90, note, velocity]);
     }
 
+    #[inline(never)]
     fn on_midi(&mut self, event: MidiEvent) {
         if event.port != MidiPort::Midi {
             return;
@@ -154,6 +155,7 @@ impl App for PerformanceApp {
     fn on_tick(&mut self) {}
 }
 
+#[inline(never)]
 pub(crate) fn apply_velocity_curve(curve: u8, value: u8) -> u8 {
     match curve {
         0 => velocity_curve_low(value),
@@ -173,27 +175,14 @@ fn velocity_curve_low(value: u8) -> u8 {
 }
 
 fn velocity_curve_high(value: u8) -> u8 {
-    if value == 0 {
-        return 0;
-    }
-
-    let mut n = (value.min(127) as u16) * 127;
-    let mut res = 0u16;
-    let mut bit = 1u16 << 14;
-
-    while bit > n {
-        bit >>= 2;
-    }
-
-    while bit != 0 {
-        if n >= res + bit {
-            n -= res + bit;
-            res = (res >> 1) + bit;
-        } else {
-            res >>= 1;
+    const HIGH: [u8; 128] = {
+        let mut table = [0; 128];
+        let mut i = 0;
+        while i < 128 {
+            table[i] = (i as u16 * 127).isqrt() as u8;
+            i += 1;
         }
-        bit >>= 2;
-    }
-
-    res.min(127) as u8
+        table
+    };
+    HIGH[value.min(127) as usize]
 }

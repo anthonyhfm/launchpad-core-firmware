@@ -8,8 +8,6 @@ pub mod runtime;
 pub mod surface;
 pub mod usb;
 
-use crate::sys::driver::common::storage::Flash;
-
 use crate::app::{AppHost, AppId, SurfaceEvent};
 use crate::sys::driver;
 use crate::sys::settings;
@@ -63,8 +61,7 @@ async fn main(spawner: Spawner) {
     usb::init();
 
     let grid = GRID.init(grid::Grid::new());
-    let flash = Flash::new();
-    let runtime_driver = RUNTIME_DRIVER.init(runtime::RuntimeDriver::new(grid, flash));
+    let runtime_driver = RUNTIME_DRIVER.init(runtime::RuntimeDriver::new(grid));
     driver::install(runtime_driver);
     settings::load();
 

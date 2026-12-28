@@ -5,8 +5,25 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+#[path = "animations/pack.rs"]
+mod boot;
+
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(corefs)");
+    if [
+        "LAUNCHPAD_X",
+        "LAUNCHPAD_MINI_MK3",
+        "LAUNCHPAD_PRO_MK3",
+        "LAUNCHPAD_PRO",
+    ]
+    .iter()
+    .any(|name| env::var_os(format!("CARGO_FEATURE_{name}")).is_some())
+    {
+        println!("cargo:rustc-cfg=corefs");
+    }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+
+    boot::generate(&out);
 
     if env::var_os("CARGO_FEATURE_LAUNCHPAD_X").is_some() {
         fs::copy("src/sys/driver/launchpad-x/memory.x", out.join("memory.x")).unwrap();

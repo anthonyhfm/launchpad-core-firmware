@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
-
-
 use crate::sys::driver::common::storage::ExtFlash;
 
 mod input_filter;
@@ -81,9 +79,9 @@ async fn main(_spawner: Spawner) {
     }
 
     static RUNTIME_DRIVER: StaticCell<RuntimeDriver> = StaticCell::new();
-    let flash = ExtFlash::new(p.SPI1, p.PA5, p.PB5, p.PB4, p.PA15);
+    crate::storage::install(ExtFlash::new(p.SPI1, p.PA5, p.PB5, p.PB4, p.PA15));
     let runtime_driver = RUNTIME_DRIVER.init(RuntimeDriver::new(
-        p.UART5, p.PD2, p.PC12, p.PA4, p.PA6, p.PA2, p.PA3, flash,
+        p.UART5, p.PD2, p.PC12, p.PA4, p.PA6, p.PA2, p.PA3,
     ));
     driver::install(runtime_driver);
     settings::load();

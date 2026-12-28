@@ -4,7 +4,7 @@
 use crate::app::{MidiEvent, MidiPort};
 
 pub const SYSEX_MAX_LEN: usize = 600;
-pub const MIDI_TX_MAX_PACKET_COUNT: usize = 32;
+pub const MIDI_TX_MAX_PACKET_COUNT: usize = if cfg!(corefs) { 45 } else { 32 };
 
 #[derive(Copy, Clone)]
 #[repr(C)]

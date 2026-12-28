@@ -2,13 +2,12 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
 pub mod din;
+pub(crate) mod flash;
 pub mod grid;
 pub mod inputs;
 pub mod leds;
 pub mod runtime;
 pub mod usb;
-
-use crate::sys::driver::common::storage::Flash;
 
 use crate::app::{AftertouchEvent, AppHost, AppId, SurfaceEvent};
 use crate::sys::driver;
@@ -37,6 +36,7 @@ async fn main(_spawner: Spawner) {
     }
 
     let mut config = embassy_stm32::Config::default();
+    config.rcc.hsi = true;
     config.rcc.hse = Some(Hse {
         freq: embassy_stm32::time::Hertz(6_000_000),
         mode: HseMode::Oscillator,
@@ -67,9 +67,9 @@ async fn main(_spawner: Spawner) {
     usb::init();
 
     let grid = GRID.init_with(grid::Grid::new);
-    let runtime_driver =
-        RUNTIME_DRIVER.init_with(|| runtime::RuntimeDriver::new(grid, Flash::new()));
+    let runtime_driver = RUNTIME_DRIVER.init_with(|| runtime::RuntimeDriver::new(grid));
     driver::install(runtime_driver);
+    crate::storage::install(flash::Flash::new(p.FLASH));
     settings::load();
 
     // The main task owns the app host. Interrupts deliver events through queues.
@@ -123,6 +123,7 @@ async fn main(_spawner: Spawner) {
         }
 
         drain_usb_sysex(app_host);
+        settings::flush_requested();
 
         grid.tick_1khz_start();
     }
@@ -131,7 +132,7 @@ async fn main(_spawner: Spawner) {
 // Keep the owned SysEx buffer outside the main task's poll frame.
 #[inline(never)]
 fn drain_usb_sysex(app_host: &mut AppHost) {
-    while let Some(message) = usb::dequeue_sysex_message() {
+    while let Some(ref message) = usb::dequeue_sysex_message() {
         app_host.receive_sysex(message.port, &message.data[..message.len]);
     }
 }

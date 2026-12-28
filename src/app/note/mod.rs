@@ -21,6 +21,20 @@ const PRO: bool = cfg!(feature = "launchpad-pro");
 const OFF: u8 = 255;
 const PIANO: [u8; 12] = [51, 62, 52, 63, 53, 54, 65, 55, 66, 56, 67, 57];
 
+fn piano_key(pad: u8) -> Option<u8> {
+    const KEYS: [u8; 17] = {
+        let mut keys = [OFF; 17];
+        let mut i = 0;
+        while i < PIANO.len() {
+            keys[(PIANO[i] - 51) as usize] = i as u8;
+            i += 1;
+        }
+        keys
+    };
+    let key = *KEYS.get(pad.wrapping_sub(51) as usize)?;
+    (key != OFF).then_some(key)
+}
+
 // Physical Note, octave up/down, semitone left/right. Only the grid rotates.
 pub(super) const BUTTONS: [u8; 5] = match Model::current() {
     Model::ProMk3 => [94, 80, 70, 91, 92],
@@ -169,6 +183,7 @@ impl NoteApp {
         }
     }
 
+    #[inline(never)]
     fn refresh(&self, pitch: u8) {
         if !self.editing {
             for (i, &n) in self.pitches.iter().enumerate() {
@@ -179,7 +194,7 @@ impl NoteApp {
         }
     }
 
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    #[inline(never)]
     fn send(&self, status: u8, n: u8, v: u8) {
         driver::send_midi(MidiPort::Midi, &[status | self.config.channel, n, v]);
     }
@@ -213,7 +228,7 @@ impl NoteApp {
         self.refresh(n);
     }
 
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    #[inline(never)]
     fn silence(&mut self) {
         if self.pressure != 0 {
             driver::send_midi(MidiPort::Midi, &[0xd0 | self.config.channel, 0]);
@@ -236,12 +251,12 @@ impl NoteApp {
         self.remote.fill(0);
     }
 
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    #[inline(never)]
     fn key_color(&self, key: u8, background: u32) -> u32 {
         let interval = (12 + key - self.root) % 12;
         if interval == 0 {
             Self::ROOT
-        } else if PRESETS[self.scale].contains(&interval) {
+        } else if scales::MASKS[self.scale] & (1 << interval) != 0 {
             Self::IN_SCALE
         } else {
             background

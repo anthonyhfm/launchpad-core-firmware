@@ -61,8 +61,8 @@ async fn main(_spawner: Spawner) {
         p.PB12,
     ));
 
-    let flash = ExtFlash::new(p.SPI1, p.PA5, p.PA7, p.PA6, p.PA2);
-    let runtime_driver = RUNTIME_DRIVER.init(runtime::RuntimeDriver::new(grid, flash));
+    crate::storage::install(ExtFlash::new(p.SPI1, p.PA5, p.PA7, p.PA6, p.PA2));
+    let runtime_driver = RUNTIME_DRIVER.init(runtime::RuntimeDriver::new(grid));
     driver::install(runtime_driver);
     settings::load();
 

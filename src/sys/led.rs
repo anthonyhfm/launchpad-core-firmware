@@ -56,6 +56,7 @@ impl LedColor {
         self.r == 0 && self.g == 0 && self.b == 0
     }
 
+    #[inline(never)]
     fn scaled(self, factor: u8) -> Self {
         let mask = match self.kind {
             1 => 0xff,
@@ -474,6 +475,7 @@ fn render_color(index: u8, color: LedColor) {
     }
 }
 
+#[inline(never)]
 fn pulse_factor(tempo_counter: u32, tempo_bar: u32) -> u8 {
     let tempo_bar = if tempo_bar == 0 {
         DEFAULT_TEMPO_BAR_TICKS

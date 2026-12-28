@@ -58,8 +58,8 @@ async fn main(_spawner: Spawner) {
     usb::init();
 
     let grid = GRID.init(grid::Grid::new());
-    let flash = ExtFlash::new(p.SPI2, p.PB13, p.PB15, p.PB14, p.PB12);
-    let runtime_driver = RUNTIME_DRIVER.init(runtime::RuntimeDriver::new(grid, flash));
+    crate::storage::install(ExtFlash::new(p.SPI2, p.PB13, p.PB15, p.PB14, p.PB12));
+    let runtime_driver = RUNTIME_DRIVER.init(runtime::RuntimeDriver::new(grid));
     driver::install(runtime_driver);
     settings::load();
 

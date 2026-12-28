@@ -115,10 +115,6 @@ pub trait Driver {
     fn brightness(&mut self) -> u8;
     fn set_brightness(&mut self, brightness: u8);
     fn send_midi(&mut self, port: MidiPort, data: &[u8]);
-    fn flash_size(&mut self) -> u32;
-    fn read_flash(&mut self, offset: u32, data: &mut [u8]);
-    fn write_flash(&mut self, offset: u32, data: &[u8]);
-    fn prepare_settings_storage(&mut self, _wire_size: usize, _validate: fn(&[u8]) -> bool) {}
     fn device_id(&self) -> u8;
     fn highspeed_leds_enabled(&self) -> bool {
         false
@@ -215,22 +211,6 @@ pub fn set_brightness(brightness: u8) {
 #[cfg_attr(feature = "launchpad-mk2", inline(never))]
 pub fn send_midi(port: MidiPort, data: &[u8]) {
     let _ = with(|driver| driver.send_midi(port, data));
-}
-
-pub fn flash_size() -> u32 {
-    with(|driver| driver.flash_size()).unwrap_or(0)
-}
-
-pub fn read_flash(offset: u32, data: &mut [u8]) {
-    let _ = with(|driver| driver.read_flash(offset, data));
-}
-
-pub fn write_flash(offset: u32, data: &[u8]) {
-    let _ = with(|driver| driver.write_flash(offset, data));
-}
-
-pub fn prepare_settings_storage(wire_size: usize, validate: fn(&[u8]) -> bool) {
-    let _ = with(|driver| driver.prepare_settings_storage(wire_size, validate));
 }
 
 pub fn device_id() -> u8 {

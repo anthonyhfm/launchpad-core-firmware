@@ -7,4 +7,4 @@ pub mod app;
 pub mod sys;
 pub mod utils;
 
-pub use sys::driver;
+pub use sys::{driver, storage};

@@ -104,7 +104,7 @@ impl Grid {
             vbus_stable_count: VBUS_CONFIRM_SAMPLES,
             vbus_confirmed_high: initial_vbus_high,
         };
-        this.blank_assert();
+        Self::blank_assert();
         this.deselect_all_groups();
         this.set_adc_bank_lines(0);
 
@@ -155,7 +155,7 @@ impl Grid {
     /// build the shift-out payload for the (group, bright-bit) pair that is
     /// about to be scanned.
     pub fn blank_phase(&mut self) {
-        self.blank_assert();
+        Self::blank_assert();
         self.deselect_all_groups();
         self.leds.build_group_payload(
             self.selected_group as usize,
@@ -378,7 +378,7 @@ impl Grid {
         }
     }
 
-    fn blank_assert(&self) {
+    pub(super) fn blank_assert() {
         pac::GPIOB
             .bsrr()
             .write_value(pac::gpio::regs::Bsrr(1 << 12));

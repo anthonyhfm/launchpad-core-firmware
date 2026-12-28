@@ -53,11 +53,8 @@ embassy-futures = { version = "0.1.2", optional = true }
 embassy-stm32 = { version = "0.6.0", optional = true, features = ["time-driver-tim4"] }
 embassy-sync = { version = "0.8.0", optional = true }
 embassy-time = { version = "0.5.1", optional = true, features = ["tick-hz-32_768"] }
-embedded-hal = { version = "0.2.7", optional = true }
 embedded-hal-nb = { version = "1.0.0", optional = true }
-embedded-storage = { version = "0.3.1", optional = true }
 heapless = { version = "0.9.3", optional = true }
-spi-memory = { version = "0.2.0", optional = true }
 static_cell = { version = "2.1.1", optional = true }
 stm32-metapac = { version = "21.0.0", optional = true }
 
@@ -84,9 +81,7 @@ launchpad-x = [
   "embassy-stm32/stm32f401re",
   "dep:embassy-sync",
   "dep:embassy-time",
-  "dep:embedded-storage",
   "dep:heapless",
-  "dep:spi-memory",
   "dep:static_cell",
   "dep:stm32-metapac",
   "stm32-metapac/stm32f401re",
@@ -104,9 +99,7 @@ launchpad-mini-mk3 = [
   "embassy-stm32/stm32f401re",
   "dep:embassy-sync",
   "dep:embassy-time",
-  "dep:embedded-storage",
   "dep:heapless",
-  "dep:spi-memory",
   "dep:static_cell",
   "dep:stm32-metapac",
   "stm32-metapac/stm32f401re",
@@ -125,7 +118,6 @@ launchpad-mk2 = [
   "embassy-stm32/stm32f103rb",
   "dep:embassy-sync",
   "dep:embassy-time",
-  "dep:embedded-storage",
   "dep:heapless",
   "dep:static_cell",
   "dep:stm32-metapac",
@@ -146,7 +138,6 @@ launchpad-pro = [
   "embassy-stm32/stm32f103rb",
   "dep:embassy-sync",
   "dep:embassy-time",
-  "dep:embedded-storage",
   "dep:heapless",
   "dep:static_cell",
   "dep:stm32-metapac",
@@ -168,11 +159,8 @@ launchpad-pro-mk3 = [
   "embassy-stm32/stm32f745ve",
   "dep:embassy-sync",
   "dep:embassy-time",
-  "dep:embedded-hal",
   "dep:embedded-hal-nb",
-  "dep:embedded-storage",
   "dep:heapless",
-  "dep:spi-memory",
   "dep:static_cell",
   "dep:stm32-metapac",
   "stm32-metapac/stm32f745ve",

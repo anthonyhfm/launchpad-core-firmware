@@ -62,17 +62,15 @@ impl ConfigPage {
         true
     }
 
-    fn draw_channels(&self) {
-        for (channel, &pad) in CHANNELS.iter().enumerate() {
-            led::set(
-                pad,
-                if channel == self.note.channel as usize {
-                    0x0000ff
-                } else {
-                    0x005454
-                },
-            );
+    #[inline(never)]
+    fn draw_selection(pads: &[u8], selected: usize, active: u32, idle: u32) {
+        for (i, &pad) in pads.iter().enumerate() {
+            led::set(pad, if i == selected { active } else { idle });
         }
+    }
+
+    fn draw_channels(&self) {
+        Self::draw_selection(&CHANNELS, self.note.channel as usize, 0x0000ff, 0x005454);
     }
 
     fn draw_options(&self) {
@@ -88,16 +86,7 @@ impl ConfigPage {
                 );
             }
             Target::Scale => {
-                for (i, &pad) in STEPS.iter().enumerate() {
-                    led::set(
-                        pad,
-                        if i + 1 == self.note.stride as usize {
-                            0xff5000
-                        } else {
-                            0x541800
-                        },
-                    );
-                }
+                Self::draw_selection(&STEPS, self.note.stride as usize - 1, 0xff5000, 0x541800);
             }
         }
     }

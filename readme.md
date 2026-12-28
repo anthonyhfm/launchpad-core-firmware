@@ -11,6 +11,9 @@ CoreFW is a full reimplementation of the firmware for the Novation Launchpad dev
 
 ## Installation
 
+> [!WARNING]
+> **Back up Novation user data before flashing.** First boot on X, Mini MK3 and Pro MK3 replaces that data automatically. Pro MK3 also loses the Onboarding Drive. On the original Pro, reinstalling Novation firmware 182 overwrites part of coreFS. Read the storage and rollback warnings in the [release notes](../../releases) before installing.
+
 Visit [fw.anthonyhfm.dev](https://fw.anthonyhfm.dev) for a step-by-step installation guide that walks you through flashing CoreFW onto your Launchpad.
 
 Alternatively, download the `.syx` file from the [releases page](../../releases) and flash it manually via the bootloader's MIDI port.
@@ -20,7 +23,7 @@ Alternatively, download the `.syx` file from the [releases page](../../releases)
 - Performance optimizations for lightshow use
   - ARM Assembly intrinsics to process inputs and lights in parallel
   - Asynchronous MIDI processing
-  - Optimized flash storage read/write routines
+- coreFS storage for settings and palettes on X, Mini MK3, Pro MK3 and the original Pro (experimental)
 - [Roadrunner](https://github.com/anthonyhfm/lppmk3-roadrunner) support on the Launchpad Pro Mk3 (high-speed LED system)
 - DAW integration: Session control on all targets, model-specific page navigation and native faders
 - Multiple built-in color palettes
@@ -28,7 +31,7 @@ Alternatively, download the `.syx` file from the [releases page](../../releases)
   - Mat1jaczyyy palette
   - MXOS palette
   - Launchpad S (legacy) palette
-- 3 flashable custom palette banks
+- 3 custom palette banks (RAM only on MK2, S and Mini MK1)
 - Color palette editor
 - FastLED Apollo Support
 - Performance Mode
@@ -62,6 +65,8 @@ Novation Launchpad support:
 ... and more to come!
 
 ## Build
+
+Release builds use Rust 1.100.1 with the targets in `rust-toolchain.toml`. All firmware code, including Performance, DAW, the drivers and coreFS, uses `opt-level = 3`.
 
 Build a firmware package using one of the cargo aliases:
 

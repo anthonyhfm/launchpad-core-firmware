@@ -53,7 +53,7 @@ impl NoteApp {
                 };
                 if degree == 0 {
                     MAGENTA
-                } else if PRESETS[scale].contains(&degree) {
+                } else if scales::MASKS[scale] & (1 << degree) != 0 {
                     0x00a4ff
                 } else {
                     0
@@ -64,40 +64,50 @@ impl NoteApp {
     }
 
     pub(super) fn draw_menu(&self) {
-        led::set(88, if self.scale_only { 0x50ff00 } else { 0x103000 });
-        led::set(
-            58,
-            if self.config.translate {
-                0xffff00
-            } else {
-                0x303000
-            },
-        );
-        for p in 81..=87 {
-            led::set(
-                p,
-                if p == 88 - self.config.stride {
-                    0xff5000
-                } else {
-                    0x541800
-                },
-            );
-        }
-        for (k, &p) in PIANO.iter().enumerate() {
-            let interval = (k as u8 + 12 - self.root) % 12;
-            led::set(
-                p,
-                if interval == 0 {
-                    0x0000ff
-                } else if PRESETS[self.scale].contains(&interval) {
-                    0x00ffff
-                } else {
-                    0x001c1c
-                },
-            );
-        }
-        for i in 0..32 {
-            led::set(index(i), if i == self.scale { PURPLE } else { MAGENTA });
+        for i in 0..64 {
+            let p = index(i);
+            let color = match p {
+                88 => {
+                    if self.scale_only {
+                        0x50ff00
+                    } else {
+                        0x103000
+                    }
+                }
+                58 => {
+                    if self.config.translate {
+                        0xffff00
+                    } else {
+                        0x303000
+                    }
+                }
+                81..=87 => {
+                    if p == 88 - self.config.stride {
+                        0xff5000
+                    } else {
+                        0x541800
+                    }
+                }
+                11..=48 => {
+                    if i == self.scale {
+                        PURPLE
+                    } else {
+                        MAGENTA
+                    }
+                }
+                _ => {
+                    let Some(k) = piano_key(p) else { continue };
+                    let interval = (k + 12 - self.root) % 12;
+                    if interval == 0 {
+                        0x0000ff
+                    } else if scales::MASKS[self.scale] & (1 << interval) != 0 {
+                        0x00ffff
+                    } else {
+                        0x001c1c
+                    }
+                }
+            };
+            led::set(p, color);
         }
     }
 
@@ -114,11 +124,11 @@ impl NoteApp {
             }
             _ if is_grid(p) && p < 50 => self.scale = slot(p),
             _ => {
-                if let Some(root) = PIANO.iter().position(|&k| k == p) {
-                    if self.root != root as u8 {
+                if let Some(root) = piano_key(p) {
+                    if self.root != root {
                         self.octave = 3;
                     }
-                    self.root = root as u8;
+                    self.root = root;
                 }
             }
         }

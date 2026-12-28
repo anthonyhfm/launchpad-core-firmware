@@ -29,6 +29,11 @@ impl Fader {
         }
     }
 
+    #[inline(never)]
+    pub(super) fn descriptor(&self, index: u8) -> [u8; 4] {
+        [index, self.bipolar as u8, self.cc, self.colour]
+    }
+
     pub fn moving(&self) -> bool {
         self.duration != 0
     }
@@ -97,6 +102,7 @@ impl Fader {
         changed
     }
 
+    #[inline(never)]
     pub(super) fn position(&self) -> u16 {
         if cfg!(feature = "launchpad-mk2") || !self.moving() {
             return (self.value as u16) << 8;
@@ -130,37 +136,22 @@ impl Fader {
             };
             return if lit { 255 } else { 0 };
         }
-        if !self.bipolar {
-            let (low, high) = if step == 0 {
-                (0, 1)
-            } else {
-                (UNIPOLAR[step - 1], UNIPOLAR[step])
-            };
-            return ((position - ((low as i32) << 8)) * 255 / (((high - low) as i32) << 8))
-                .clamp(0, 255) as u8;
-        }
-
-        let at_stop = |value: u8| -> i32 {
-            let lit = if (63..=64).contains(&value) {
-                step == 3 || step == 4
-            } else if value < 63 {
-                step <= 3 && value <= BIPOLAR[step]
-            } else {
-                step >= 4 && value >= BIPOLAR[step]
-            };
-            if lit { 255 } else { 0 }
+        let (low, high) = if self.bipolar {
+            const LOWER_STOP: [usize; 8] = [0, 1, 2, 4, 2, 4, 5, 6];
+            let i = LOWER_STOP[step];
+            (BIPOLAR[i], BIPOLAR[i + 1])
+        } else if step == 0 {
+            (0, 1)
+        } else {
+            (UNIPOLAR[step - 1], UNIPOLAR[step])
         };
-
-        for pair in BIPOLAR.windows(2) {
-            let low = (pair[0] as i32) << 8;
-            let high = (pair[1] as i32) << 8;
-            if position <= high {
-                let a = at_stop(pair[0]);
-                return (a + (at_stop(pair[1]) - a) * (position - low) / (high - low)) as u8;
-            }
+        let level = ((position - ((low as i32) << 8)) * 255 / (((high - low) as i32) << 8))
+            .clamp(0, 255) as u8;
+        if self.bipolar && step < 4 {
+            255 - level
+        } else {
+            level
         }
-
-        at_stop(127) as u8
     }
 }
 
@@ -181,6 +172,30 @@ impl Bank {
     pub fn stop(&mut self) {
         for f in &mut self.faders {
             f.stop();
+        }
+    }
+}
+
+#[cfg(all(test, not(feature = "launchpad-mk2")))]
+#[test]
+fn bipolar_brightness_matches_interpolation_between_stops() {
+    let lit = [0x0f, 0x0e, 0x0c, 0x18, 0x18, 0x30, 0x70, 0xf0];
+    let mut fader = Fader::new();
+    fader.bipolar = true;
+    fader.colour = 1;
+    for (i, pair) in BIPOLAR.windows(2).enumerate() {
+        let start = i32::from(pair[0]) << 8;
+        let end = i32::from(pair[1]) << 8;
+        for step in 0..8 {
+            let at = |stop: usize| if lit[stop] & (1 << step) == 0 { 0 } else { 255 };
+            for position in start..=end {
+                let expected = at(i) + (at(i + 1) - at(i)) * (position - start) / (end - start);
+                assert_eq!(
+                    fader.brightness(position, step),
+                    expected as u8,
+                    "{position}, {step}"
+                );
+            }
         }
     }
 }

@@ -194,3 +194,44 @@ fn arrows_track_transposition_and_restore_after_settings() {
     }
     assert_eq!(arrows(), [0x4fbfff, 0x3746ee, 0xdf1fff, 0xfe0061]);
 }
+
+#[test]
+fn live_fader_query_round_trips_all_eight_descriptors() {
+    let mut live = app::daw::DawApp::new();
+    let mut config = vec![0xf0, 0, 0x20, 0x29, 2, 12, 1, 0, 1];
+    for i in 0..8 {
+        config.extend([i, i % 2, 21 + i, 50 + i]);
+    }
+    config.push(0xf7);
+    let query = [0xf0, 0, 0x20, 0x29, 2, 12, 1, 0xf7];
+    for bytes in [&config[..], &query] {
+        assert_eq!(
+            live.receive_sysex_for_app(MidiPort::Daw, bytes, AppId::Daw),
+            (true, None)
+        );
+    }
+    assert_eq!(DAW.take(), [config]);
+}
+
+#[test]
+fn live_page_change_retains_navigation_and_releases_grid() {
+    let mut live = app::daw::DawApp::new();
+    live.on_enter();
+    for (cmd, value) in [(0x10, 1), (0, 0)] {
+        live.receive_sysex_for_app(
+            MidiPort::Daw,
+            &[0xf0, 0, 0x20, 0x29, 2, 12, cmd, value, 0xf7],
+            AppId::Daw,
+        );
+    }
+    pad(&mut live, 98, true);
+    pad(&mut live, 11, true);
+    live.receive_sysex_for_app(
+        MidiPort::Daw,
+        &[0xf0, 0, 0x20, 0x29, 2, 12, 0, 4, 0xf7],
+        AppId::Daw,
+    );
+    assert_eq!(DAW.take(), [[0xb0, 98, 127], [0x90, 11, 98], [0x90, 11, 0]]);
+    live.on_exit();
+    assert_eq!(DAW.take(), [[0xb0, 98, 0]]);
+}

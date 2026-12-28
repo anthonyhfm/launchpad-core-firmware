@@ -73,7 +73,7 @@ impl InitPage {
         MODES.iter().find(|m| m.0 == index).map(|m| m.1)
     }
 
-    #[cfg_attr(feature = "launchpad-mk2", inline(never))]
+    #[inline(never)]
     fn draw_mode_selector(&self) {
         let mode = self.active_mode();
         #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
@@ -203,6 +203,7 @@ impl Page for InitPage {
 }
 
 #[cfg(feature = "rgb-color")]
+#[inline(never)]
 fn wheel(pos: u8) -> u32 {
     if pos < 85 {
         let g = pos as u32 * 3;
