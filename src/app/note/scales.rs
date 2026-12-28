@@ -33,7 +33,7 @@ const HARMONIC_MINOR: &[u8] = &[0, 2, 3, 5, 7, 8, 11];
 const BEBOP_DORIAN: &[u8] = &[0, 2, 3, 4, 5, 7, 9, 10];
 
 #[cfg(feature = "launchpad-pro")]
-pub(super) const PRESETS: [&[u8]; 32] = [
+const PRESETS: [&[u8]; 32] = [
     &[0, 1, 5, 7, 10], // In Sen
     &[0, 2, 5, 7, 9],  // Yo scale
     &[0, 1, 5, 6, 10], // Iwato
@@ -69,7 +69,7 @@ pub(super) const PRESETS: [&[u8]; 32] = [
 ];
 
 #[cfg(not(feature = "launchpad-pro"))]
-pub(super) const PRESETS: [&[u8]; 16] = [
+const PRESETS: [&[u8]; 16] = [
     MINOR,
     MAJOR,
     DORIAN,
@@ -104,3 +104,30 @@ pub(super) const MASKS: [u16; PRESETS.len()] = {
     }
     masks
 };
+
+#[inline(never)]
+pub(super) fn intervals(scale: usize) -> &'static [u8] {
+    const START: [u8; PRESETS.len() + 1] = {
+        let mut start = [0; PRESETS.len() + 1];
+        let mut i = 0;
+        while i < PRESETS.len() {
+            start[i + 1] = start[i] + PRESETS[i].len() as u8;
+            i += 1;
+        }
+        start
+    };
+    const DATA: [u8; START[PRESETS.len()] as usize] = {
+        let mut data = [0; START[PRESETS.len()] as usize];
+        let mut i = 0;
+        while i < PRESETS.len() {
+            let mut j = 0;
+            while j < PRESETS[i].len() {
+                data[START[i] as usize + j] = PRESETS[i][j];
+                j += 1;
+            }
+            i += 1;
+        }
+        data
+    };
+    &DATA[START[scale] as usize..START[scale + 1] as usize]
+}

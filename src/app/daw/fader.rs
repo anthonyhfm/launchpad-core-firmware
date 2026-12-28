@@ -169,6 +169,12 @@ impl Bank {
         }
     }
 
+    #[inline(never)]
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    #[inline(never)]
     pub fn stop(&mut self) {
         for f in &mut self.faders {
             f.stop();

@@ -29,6 +29,8 @@ pub enum AppId {
     Note,
     #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
     Scale,
+    #[cfg(not(feature = "launchpad-pro-mk3"))]
+    Chord,
     Daw,
     PaletteEditor,
 }

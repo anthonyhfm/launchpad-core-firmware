@@ -19,12 +19,14 @@ const TRANSLATE: u8 = 41;
 enum Target {
     Note,
     Scale,
+    Chord,
 }
 
 impl Target {
     fn for_app(app: AppId) -> Option<Self> {
         match app {
             AppId::Note => Some(Self::Note),
+            AppId::Chord => Some(Self::Chord),
             AppId::Scale => Some(Self::Scale),
             _ => None,
         }
@@ -85,6 +87,7 @@ impl ConfigPage {
                     },
                 );
             }
+            Target::Chord => {}
             Target::Scale => {
                 Self::draw_selection(&STEPS, self.note.stride as usize - 1, 0xff5000, 0x541800);
             }
@@ -96,9 +99,7 @@ impl Page for ConfigPage {
     fn on_enter(&mut self) {
         led::set_raw(super::SHIFT, 0xffffff);
         Text::cf_title([0b111, 0b100, 0b101, 0b111], self.color, 0xffffff).draw();
-        match self.target {
-            Target::Note | Target::Scale => self.draw_channels(),
-        }
+        self.draw_channels();
         self.draw_options();
     }
 
@@ -115,7 +116,9 @@ impl Page for ConfigPage {
                 self.note.translate = !self.note.translate;
                 self.draw_options();
             }
-        } else if let Some(i) = STEPS.iter().position(|&p| p == pad) {
+        } else if matches!(self.target, Target::Scale)
+            && let Some(i) = STEPS.iter().position(|&p| p == pad)
+        {
             self.note.stride = i as u8 + 1;
             self.draw_options();
         }

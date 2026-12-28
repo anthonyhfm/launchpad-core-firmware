@@ -13,8 +13,6 @@ use runtime::RuntimeDriver;
 use stm32_metapac as _;
 use surface::Surface;
 
-type LaunchpadRgAppHost = AppHost;
-
 #[entry]
 fn main() -> ! {
     unsafe {
@@ -38,7 +36,8 @@ fn main() -> ! {
 
     static mut SURFACE: Surface = Surface::new();
     static mut RUNTIME: RuntimeDriver = RuntimeDriver::new(core::ptr::null_mut());
-    static mut APP_HOST: LaunchpadRgAppHost = AppHost::new(AppId::Boot);
+    static mut APP_HOST: core::mem::MaybeUninit<AppHost> = core::mem::MaybeUninit::uninit();
+    let host = unsafe { &mut *core::ptr::addr_of_mut!(APP_HOST) }.write(AppHost::new(AppId::Boot));
 
     let surface = unsafe { &mut *core::ptr::addr_of_mut!(SURFACE) };
     surface.init();
@@ -48,7 +47,7 @@ fn main() -> ! {
         runtime.set_surface(surface as *mut Surface);
         driver::install(runtime);
         crate::sys::settings::load();
-        (&mut *core::ptr::addr_of_mut!(APP_HOST)).init();
+        host.init();
     }
 
     surface.start_scan();
@@ -60,16 +59,11 @@ fn main() -> ! {
 
     loop {
         while let Some(event) = usb::dequeue_midi_event() {
-            unsafe {
-                (&mut *core::ptr::addr_of_mut!(APP_HOST)).route_midi_event(event);
-            }
+            host.route_midi_event(event);
         }
 
         while let Some(message) = usb::dequeue_sysex_message() {
-            unsafe {
-                (&mut *core::ptr::addr_of_mut!(APP_HOST))
-                    .receive_sysex(message.port, &message.data[..message.len]);
-            }
+            host.receive_sysex(message.port, &message.data[..message.len]);
         }
 
         cortex_m::interrupt::free(|_| unsafe {
@@ -86,15 +80,15 @@ fn main() -> ! {
                         value: 0,
                     },
                 };
-                (&mut *core::ptr::addr_of_mut!(APP_HOST)).route_surface_event(event);
+                host.route_surface_event(event);
             }
         });
 
         if hw::take_events(hw::EVENT_1KHZ) != 0 {
             unsafe {
                 (&mut *core::ptr::addr_of_mut!(SURFACE)).tick_1khz();
-                (&mut *core::ptr::addr_of_mut!(APP_HOST)).route_tick_event();
             }
+            host.route_tick_event();
         }
 
         if hw::take_events(hw::EVENT_200HZ | hw::EVENT_20HZ) != 0 {

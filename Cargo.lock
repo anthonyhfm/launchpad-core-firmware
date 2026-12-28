@@ -118,6 +118,7 @@ dependencies = [
  "embassy-time",
  "embedded-hal-nb",
  "heapless",
+ "instrument-grid",
  "panic-halt",
  "static_cell",
  "stm32-metapac",
@@ -580,6 +581,10 @@ name = "ident_case"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
+
+[[package]]
+name = "instrument-grid"
+version = "2.0.0"
 
 [[package]]
 name = "lazy_static"

@@ -4,6 +4,8 @@
 mod fader;
 #[cfg(feature = "launchpad-mk2")]
 mod mk2;
+#[cfg(feature = "launchpad-pro-mk3")]
+mod navigation;
 #[cfg(feature = "mk2-live-config")]
 pub(super) use mk2::channel as user_channel;
 pub mod profile;
@@ -66,10 +68,12 @@ impl Light {
 }
 
 pub struct DawApp {
+    #[cfg(feature = "launchpad-pro-mk3")]
+    navigation: navigation::Navigation,
     #[cfg(feature = "launchpad-mk2")]
     scroll: mk2::Scroll,
     #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
-    note: super::note::NoteApp,
+    pub(super) note: super::note::NoteApp,
     enabled: bool,
     legacy_live: bool,
     legacy_return_app: Option<AppId>,
@@ -88,6 +92,8 @@ pub struct DawApp {
 impl DawApp {
     pub const fn new() -> Self {
         Self {
+            #[cfg(feature = "launchpad-pro-mk3")]
+            navigation: navigation::Navigation::NEW,
             #[cfg(feature = "launchpad-mk2")]
             scroll: mk2::Scroll::new(),
             #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
@@ -118,7 +124,9 @@ impl DawApp {
         self.subpage = 0;
         self.bank = None;
         self.session_framebuffer = [Light::OFF; 128];
-        self.banks = [Bank::new(); BANKS];
+        for bank in &mut self.banks {
+            bank.reset();
+        }
         self.cc_values = [0; 128];
         self.session_colours = [0; 2];
     }
@@ -145,10 +153,19 @@ impl DawApp {
         driver::send_midi(MidiPort::Daw, &[status, address, value]);
     }
 
+    #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
+    fn instrument_page(&self) -> bool {
+        self.page == Page::Note || (MODEL == Model::ProMk3 && self.page == Page::Chord)
+    }
+
     #[inline(never)]
     fn release(&mut self, keep_navigation: bool) {
+        #[cfg(feature = "launchpad-pro-mk3")]
+        if !keep_navigation {
+            self.navigation = navigation::Navigation::NEW;
+        }
         #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
-        if self.visible && self.page == Page::Note {
+        if self.visible && self.instrument_page() {
             self.note.on_exit();
         }
         for index in 0..128 {
@@ -169,6 +186,7 @@ impl DawApp {
         self.stop();
     }
 
+    #[inline(never)]
     fn change_view(&mut self, page: Page, layout: u8, subpage: u8, bank: Option<u8>) {
         if (self.page, self.layout, self.subpage, self.bank) == (page, layout, subpage, bank) {
             return;
@@ -297,6 +315,10 @@ impl DawApp {
                 switch = Some(AppId::Programmer);
             }
             Command::Live(true) => {
+                #[cfg(feature = "launchpad-pro-mk3")]
+                {
+                    self.navigation = navigation::Navigation::NEW;
+                }
                 if self.enabled {
                     self.select_page(Page::Session);
                     switch = Some(AppId::Daw);
@@ -344,6 +366,10 @@ impl DawApp {
                                 f.colour = 0;
                             }
                         }
+                    }
+                    #[cfg(feature = "launchpad-pro-mk3")]
+                    {
+                        self.navigation = navigation::Navigation::NEW;
                     }
                     self.change_view(page, layout, subpage, bank);
                     switch = Some(AppId::Daw);
@@ -720,6 +746,13 @@ impl DawApp {
     }
 
     #[inline(never)]
+    fn chord_control(&self, index: u8) -> bool {
+        MODEL == Model::ProMk3
+            && self.page == Page::Chord
+            && matches!(index, 1..=8 | 10 | 20 | 30 | 40 | 50 | 90 | 99 | 101..=108)
+    }
+
+    #[inline(never)]
     fn render_index(&self, index: u8) {
         #[cfg(feature = "launchpad-mk2")]
         if self.scroll.active() && index < 90 {
@@ -728,12 +761,31 @@ impl DawApp {
         if !self.visible {
             return;
         }
-        if let Some(page) = profile::page_button(MODEL, index) {
-            // The instrument owns its button, including the settings pulse.
-            if self.page == Page::Note
-                && (page == Page::Note
-                    || (MODEL == Model::ProMk3 && self.layout == 5 && page == Page::Chord))
+        #[cfg(feature = "launchpad-pro-mk3")]
+        {
+            if self.held[90] && matches!(index, 90 | 93..=98) {
+                led::set_raw(
+                    index,
+                    if matches!(index, 90 | 94..=97) {
+                        0xffac2c
+                    } else {
+                        0
+                    },
+                );
+                return;
+            }
+            if self.layout == 5 && matches!(index, 94 | 95) {
+                led::pulse_raw(index, 0x80ff80);
+                return;
+            }
+            if index == 90 && self.instrument_page() && self.session_framebuffer[90].base == [0; 3]
             {
+                led::set_raw(90, 0x303030);
+                return;
+            }
+        }
+        if let Some(page) = profile::page_button(MODEL, index) {
+            if MODEL == Model::X && self.page == Page::Note && page == Page::Note {
                 return;
             }
             if page == Page::Session && !self.enabled {
@@ -754,6 +806,8 @@ impl DawApp {
                 );
             }
         } else if self.page == Page::Session && !(self.bank.is_some() && is_grid(index))
+            || self.chord_control(index)
+            || (MODEL == Model::ProMk3 && index == 90)
             || MODEL == Model::X && index == 98
         {
             let l = self.session_framebuffer[index as usize];
@@ -793,10 +847,15 @@ impl DawApp {
                 (step as u8 + 1) * 10 + i as u8 + 1
             };
             let brightness = f.brightness(position, step) as u16;
-            let rgb = colour.map(|c| (c as u16 * brightness / 255) as u8);
+            let rgb = if MODEL == Model::Mk2 {
+                if brightness == 0 { [0; 3] } else { colour }
+            } else {
+                colour.map(|c| (c as u16 * brightness / 255) as u8)
+            };
             led::daw_raw(index, rgb, None, false);
         }
     }
+
     #[inline(never)]
     fn render(&mut self) {
         if !self.visible {
@@ -814,11 +873,11 @@ impl DawApp {
             self.scroll.draw();
         }
         #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
-        if self.page == Page::Note {
+        if self.instrument_page() {
             #[cfg(feature = "launchpad-pro-mk3")]
             {
+                self.note.chord_mode = self.page == Page::Chord;
                 self.note.set_editing(self.layout == 5);
-                led::set_raw(90, if self.held[90] { 0xffffff } else { 0x303030 });
             }
             self.note.on_enter();
         }
@@ -848,20 +907,31 @@ impl App for DawApp {
         }
 
         #[cfg(feature = "launchpad-pro-mk3")]
+        if event.pressed && !self.held[index as usize] {
+            self.navigation.use_page();
+        }
+
+        #[cfg(feature = "launchpad-pro-mk3")]
         if index == 90 {
             if self.held[90] != event.pressed {
                 self.held[90] = event.pressed;
                 self.send(90, if event.pressed { 127 } else { 0 });
-                if self.page == Page::Note {
-                    led::set_raw(90, if event.pressed { 0xffffff } else { 0x303030 });
+                self.render_index(90);
+                for button in 93..=98 {
+                    self.render_index(button);
                 }
             }
             return;
         }
 
         #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
-        if self.page == Page::Note {
-            if is_grid(index) || super::note::BUTTONS[1..].contains(&index) {
+        if self.instrument_page() {
+            let instrument_key = if MODEL == Model::ProMk3 && self.page == Page::Chord {
+                matches!(index, 60 | 70 | 80)
+            } else {
+                super::note::BUTTONS[1..].contains(&index)
+            };
+            if is_grid(index) || instrument_key {
                 self.note.on_surface(event);
                 return;
             }
@@ -875,6 +945,10 @@ impl App for DawApp {
             if self.held[index as usize] {
                 self.send(index, 0);
                 self.held[index as usize] = false;
+                #[cfg(feature = "launchpad-pro-mk3")]
+                if let Some(view) = self.navigation.release(index) {
+                    self.change_view(view.page, view.layout, view.subpage, view.bank);
+                }
             }
             return;
         }
@@ -884,6 +958,10 @@ impl App for DawApp {
         }
 
         if let Some(page) = profile::page_button(MODEL, index) {
+            #[cfg(feature = "launchpad-pro-mk3")]
+            if self.held[90] && matches!(page, Page::Session | Page::Projects) {
+                return;
+            }
             if page == Page::Session && !self.enabled {
                 return;
             }
@@ -891,12 +969,20 @@ impl App for DawApp {
             self.held[index as usize] = true;
 
             #[cfg(feature = "launchpad-pro-mk3")]
-            if self.held[90] && matches!(page, Page::Note | Page::Chord) {
+            let previous = navigation::View {
+                page: self.page,
+                layout: self.layout,
+                subpage: self.subpage,
+                bank: self.bank,
+            };
+            if MODEL == Model::ProMk3 && self.held[90] && matches!(page, Page::Note | Page::Chord) {
                 self.change_view(Page::Note, 5, 0, None);
-                return;
-            }
-            if self.page != page || (MODEL == Model::ProMk3 && self.layout == 5) {
+            } else if self.page != page || (MODEL == Model::ProMk3 && self.layout == 5) {
                 self.select_page(page);
+            }
+            #[cfg(feature = "launchpad-pro-mk3")]
+            if self.layout != previous.layout {
+                self.navigation.enter(index, previous);
             }
             #[cfg(feature = "launchpad-x")]
             if page == Page::Note {
@@ -910,6 +996,13 @@ impl App for DawApp {
         }
 
         if self.legacy_live && MODEL == Model::Pro && self.layout == 4 && is_grid(index) {
+            return;
+        }
+
+        #[cfg(feature = "launchpad-pro-mk3")]
+        if self.page == Page::Chord && (self.chord_control(index) || matches!(index, 91 | 92)) {
+            self.send(index, 127);
+            self.held[index as usize] = true;
             return;
         }
 
@@ -965,7 +1058,7 @@ impl App for DawApp {
         // LPX Programmer's Reference, MIDI interfaces: Live navigation uses
         // DAW, while the instrument uses the regular MIDI port.
         #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
-        if self.page == Page::Note && event.port == MidiPort::Midi {
+        if self.instrument_page() && event.port == MidiPort::Midi {
             self.note.on_midi(event);
             return;
         }
@@ -974,7 +1067,7 @@ impl App for DawApp {
 
     fn on_aftertouch(&mut self, event: AftertouchEvent) {
         #[cfg(any(feature = "launchpad-x", feature = "launchpad-pro-mk3"))]
-        if self.page == Page::Note {
+        if self.instrument_page() {
             self.note.on_aftertouch(event);
             return;
         }
@@ -998,6 +1091,9 @@ impl App for DawApp {
         if !self.visible {
             return;
         }
+
+        #[cfg(feature = "launchpad-pro-mk3")]
+        self.navigation.tick();
 
         #[cfg(feature = "launchpad-x")]
         if self.page == Page::Note {

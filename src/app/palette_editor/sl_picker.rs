@@ -3,6 +3,7 @@
 
 use crate::app::palette_editor::{BACK_BUTTON, hsv_to_rgb, scale_color};
 use crate::sys::{led, settings};
+use crate::utils::layout::grid_pad;
 
 const VALUE_MIN: u8 = 4;
 
@@ -13,18 +14,11 @@ pub enum Action {
 }
 
 pub fn render(hue: u8, factor: u8) {
-    for row in 0..8 {
-        let lightness = row_to_lightness6(row) * 4;
-
-        for col in 0..8 {
-            let saturation = col_to_saturation6(col) * 4;
-            let pad = (row + 1) * 10 + (col + 1);
-
-            led::set(
-                pad,
-                scale_color(hsv_to_rgb(hue, saturation, lightness), factor),
-            );
-        }
+    for i in 0..64 {
+        let lightness = row_to_lightness6(i / 8) * 4;
+        let saturation = col_to_saturation6(i % 8) * 4;
+        let color = hsv_to_rgb(hue, saturation, lightness);
+        led::set(grid_pad(i as usize), scale_color(color, factor));
     }
 
     led::set(BACK_BUTTON, scale_color(0xff2000, factor));

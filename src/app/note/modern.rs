@@ -4,6 +4,7 @@
 use super::*;
 
 // LPX 351 palette 28 for Note, 113 for selected options, 52 for the editor tonic.
+#[cfg(not(feature = "launchpad-pro-mk3"))]
 const NOTE: u32 = 0x4fff5f;
 const SELECTED: u32 = 0xdfdf6f;
 const SEQUENTIAL: u8 = 1;
@@ -79,6 +80,7 @@ impl NoteApp {
                     SEMITONE[step]
                 };
         }
+        #[cfg(not(feature = "launchpad-pro-mk3"))]
         led::set_raw(BUTTONS[0], NOTE);
         for (&pad, color) in BUTTONS[1..].iter().zip(arrows) {
             led::set_raw(pad, color);
@@ -86,7 +88,7 @@ impl NoteApp {
     }
 
     fn span(&self) -> i16 {
-        let intervals = PRESETS[self.scale];
+        let intervals = intervals(self.scale);
         let width = self.width[self.scale_only as usize];
         if !self.scale_only {
             return if width == SEQUENTIAL {
@@ -106,17 +108,19 @@ impl NoteApp {
     }
 
     pub(super) fn draw_menu(&self) {
-        // Pro MK3 User Guide 6.4, shared Note and Chord settings.
+        #[cfg(not(feature = "launchpad-pro-mk3"))]
         led::pulse_raw(BUTTONS[0], NOTE);
-        #[cfg(feature = "launchpad-pro-mk3")]
-        led::pulse_raw(95, NOTE);
         for &button in &BUTTONS[1..] {
             led::set_raw(button, 0);
+        }
+        if self.chord_mode {
+            led::set_raw(chord::CLEAR, 0);
         }
         let width = self.width[self.scale_only as usize];
         for i in 0..64 {
             let p = index(i);
             let color = match i {
+                56..=63 if self.chord_mode => 0,
                 56..=60 if p - 80 == width => SELECTED,
                 56..=60 if self.scale_only => 0x7f1f00,
                 56..=60 => 0x3f3f3f,
@@ -153,13 +157,18 @@ impl NoteApp {
                     }
                 }),
             };
-            grid_led(p, color);
+            if self.chord_mode && cfg!(feature = "launchpad-x") {
+                led::set(p, color);
+            } else {
+                grid_led(p, color);
+            }
         }
     }
 
     pub(super) fn configure(&mut self, p: u8) {
         let i = slot(p);
         match i {
+            56..=63 if self.chord_mode => return,
             56..=60 => self.width[self.scale_only as usize] = p - 80,
             63 => self.toggle_scale(),
             16..=31 => self.scale = choice(i),

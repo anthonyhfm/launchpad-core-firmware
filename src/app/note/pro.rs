@@ -27,14 +27,14 @@ impl Controls {
 
 impl NoteApp {
     pub(super) fn draw_pad(&self, i: usize) {
-        let n = self.pitches[i];
+        let n = self.grid.pitches[i];
         let p = index(i);
         let color = if n == OFF {
             0x1c0000
-        } else if self.local[n as usize] != 0 {
+        } else if self.grid.local[n as usize] != 0 {
             0x00ff00
-        } else if self.remote[n as usize] != 0 {
-            led::novation(p, self.remote[n as usize]);
+        } else if self.grid.remote[n as usize] != 0 {
+            led::novation(p, self.grid.remote[n as usize]);
             return;
         } else {
             let key = (n as i16 - self.transpose).rem_euclid(12) as u8;
@@ -67,6 +67,7 @@ impl NoteApp {
         for i in 0..64 {
             let p = index(i);
             let color = match p {
+                58 | 81..=88 if self.chord_mode => 0,
                 88 => {
                     if self.scale_only {
                         0x50ff00
@@ -113,6 +114,7 @@ impl NoteApp {
 
     fn edit(&mut self, p: u8) {
         match p {
+            58 | 81..=88 if self.chord_mode => return,
             88 => self.toggle_scale(),
             58 => self.config.translate = !self.config.translate,
             81..=87 => {
@@ -135,7 +137,15 @@ impl NoteApp {
         self.draw_menu();
     }
 
+    pub(super) fn chord_shift(&self) {
+        led::set_raw(SHIFT, if self.controls.shift { 0xffffff } else { DIM });
+    }
+
     pub(super) fn controls(&self) {
+        if self.chord_mode {
+            self.chord_shift();
+            return;
+        }
         const OCT: [u32; 6] = [0x00001c, 0x00007c, 0x0000ff, 0x5000ff, 0xa000ff, 0xff00ff];
         const TRANS: [u32; 13] = [
             0x001c00, 0x005400, 0x007c00, 0x00a800, 0x00d000, 0x00ff00, 0x3cff00, 0x5cff00,
@@ -225,7 +235,7 @@ impl NoteApp {
             NOTE if down && (self.controls.shift || self.editing) => {
                 self.silence();
                 self.release_controls();
-                self.remote.fill(0);
+                self.grid.remote.fill(0);
                 self.controls.arrows.fill(false);
                 self.editing = !self.editing;
                 led::clear();

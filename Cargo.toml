@@ -5,6 +5,7 @@
 members = [
   ".",
   "xtask",
+  "src/app/note/grid",
 ]
 default-members = ["."]
 resolver = "2"
@@ -41,6 +42,7 @@ test = false
 bench = false
 
 [dependencies]
+instrument-grid = { path = "src/app/note/grid" }
 cortex-m = { version = "0.7.7", features = ["inline-asm"] }
 cortex-m-rt = "0.7.5"
 panic-halt = "1.0.0"
@@ -194,6 +196,9 @@ lto = "fat"
 codegen-units = 1
 debug = 0
 panic = "abort"
+
+[profile.release.package.instrument-grid]
+opt-level = "z"
 
 [profile.dev]
 opt-level = "z"

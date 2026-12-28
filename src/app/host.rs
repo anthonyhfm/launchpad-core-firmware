@@ -72,7 +72,9 @@ impl AppHost {
     fn active_app_mut(&mut self) -> &mut dyn App {
         match self.current {
             #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
-            AppId::Note | AppId::Scale => &mut self.note,
+            AppId::Note | AppId::Scale | AppId::Chord => &mut self.note,
+            #[cfg(feature = "launchpad-x")]
+            AppId::Chord => &mut self.daw.note,
             AppId::Boot => &mut self.boot,
             AppId::Setup => &mut self.setup,
             AppId::Performance => &mut self.performance,
@@ -85,7 +87,12 @@ impl AppHost {
     fn enter_current(&mut self) {
         #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
         {
+            self.note.chord_mode = self.current == AppId::Chord;
             self.note.scale_only = self.current == AppId::Scale;
+        }
+        #[cfg(feature = "launchpad-x")]
+        {
+            self.daw.note.chord_mode = self.current == AppId::Chord;
         }
         self.active_app_mut().on_enter();
     }
@@ -153,6 +160,10 @@ impl AppHost {
     // DAW follows physical labels; Setup rotates only its main grid.
     #[inline(never)]
     fn to_canonical_index(&self, raw_index: u8) -> u8 {
+        #[cfg(not(feature = "launchpad-pro-mk3"))]
+        if self.current == AppId::Chord {
+            return rotation::to_canonical_grid_only(raw_index);
+        }
         #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
         if matches!(self.current, AppId::Note | AppId::Scale) {
             return rotation::to_canonical_grid_only(raw_index);

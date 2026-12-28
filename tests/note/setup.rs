@@ -44,9 +44,9 @@ fn open(s: &mut SetupApp, p: u8) {
 #[test]
 fn shift_is_available_only_for_configurable_modes() {
     let mut s = init();
-    for p in [21, 13, 22, 12, 11] {
+    for p in [21, 13, 22, 23, 12, 11] {
         tap(&mut s, p);
-        let supported = p == 21 || p == 22;
+        let supported = matches!(p, 21..=23);
         assert_eq!(color(SHIFT as usize) != 0, supported);
         input(&mut s, SHIFT, true);
         if !supported {
@@ -170,9 +170,26 @@ fn live_replaces_standalone_note_and_scale() {
     let mut s = init();
     tap(&mut s, 12);
     assert_eq!(color(90), 0);
-    for p in [21, 22] {
+    for p in [21, 22, 23] {
         assert_eq!(color(p), 0);
         tap(&mut s, p as u8);
     }
     assert_eq!(s.finish_setup(), Some(AppId::Daw));
+}
+
+#[cfg(feature = "launchpad-pro")]
+#[test]
+fn chord_config_selects_channel_without_changing_note_or_scale_options() {
+    let mut s = init();
+    open(&mut s, 23);
+    let stride = s.config.note.stride;
+    let translate = s.config.note.translate;
+    for p in [41, 34, 18] {
+        tap(&mut s, p);
+    }
+    assert_eq!(s.config.note.stride, stride);
+    assert_eq!(s.config.note.translate, translate);
+    assert_eq!(s.config.note.channel, 15);
+    input(&mut s, SHIFT, false);
+    assert_eq!(s.finish_setup(), Some(AppId::Chord));
 }

@@ -14,15 +14,20 @@ fn editor(a: &mut NoteApp) {
 }
 
 #[test]
-fn setup_selects_two_separate_instruments() {
+fn setup_selects_separate_instruments() {
     let mut setup = app::setup::SetupApp::new();
-    for (p, mode, note) in [(21, AppId::Note, 37), (22, AppId::Scale, 38)] {
+    for (p, mode, note) in [
+        (21, AppId::Note, 37),
+        (22, AppId::Scale, 38),
+        (23, AppId::Chord, 55),
+    ] {
         setup.on_enter();
         assert_ne!(color(p) & 0xffff00, 0);
         tap(&mut setup, p as u8);
         assert_eq!(setup.finish_setup(), Some(mode));
         let mut a = NoteApp::new();
         a.scale_only = mode == AppId::Scale;
+        a.chord_mode = mode == AppId::Chord;
         a.on_enter();
         tap(&mut a, 96);
         assert_eq!(a.take_requested_app_switch(), None);

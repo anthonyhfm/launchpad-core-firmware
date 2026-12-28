@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Anthony Hofmeister
 
-// rustc --edition 2024 --test --cfg 'feature="launchpad-pro"' --cfg 'feature="melodic"' --cfg 'feature="app-config"' --cfg 'feature="rgb-color"' tests/note.rs -o target/note-test && target/note-test
 #![allow(dead_code)]
 use std::cell::RefCell;
 #[path = "../src/app/apptrait.rs"]
@@ -28,6 +27,7 @@ pub enum AppId {
     Boot,
     Setup,
     Performance,
+    Chord,
     Daw,
     Programmer,
     PaletteEditor,
@@ -37,12 +37,24 @@ pub enum AppId {
 #[path = "../src/app"]
 mod app {
     pub(crate) use super::events::SurfaceEvent;
-    #[cfg(any(feature = "launchpad-pro", feature = "launchpad-pro-mk3", feature = "launchpad-x"))]
+    #[cfg(any(
+        feature = "launchpad-pro",
+        feature = "launchpad-pro-mk3",
+        feature = "launchpad-x"
+    ))]
     pub(crate) use super::note;
-    #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2", feature = "launchpad-pro-mk3"))]
+    #[cfg(any(
+        feature = "launchpad-x",
+        feature = "launchpad-mk2",
+        feature = "launchpad-pro-mk3"
+    ))]
     pub(crate) use super::{AftertouchEvent, App, MidiEvent, performance};
     pub use super::{AppId, apptrait, events};
-    #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2", feature = "launchpad-pro-mk3"))]
+    #[cfg(any(
+        feature = "launchpad-x",
+        feature = "launchpad-mk2",
+        feature = "launchpad-pro-mk3"
+    ))]
     pub mod daw;
     #[cfg(not(feature = "launchpad-x"))]
     pub mod setup;
@@ -86,7 +98,11 @@ mod driver {
     }
     pub fn set_brightness(_: u8) {}
     pub fn send_midi(port: MidiPort, data: &[u8]) {
-        #[cfg(any(feature = "launchpad-x", feature = "launchpad-mk2", feature = "launchpad-pro-mk3"))]
+        #[cfg(any(
+            feature = "launchpad-x",
+            feature = "launchpad-mk2",
+            feature = "launchpad-pro-mk3"
+        ))]
         if port == MidiPort::Daw {
             DAW.with_borrow_mut(|tx| tx.push(data.to_vec()));
             return;
@@ -119,6 +135,7 @@ pub mod led {
     pub use set_palette as set_legacy_button_cc;
 }
 pub mod settings {
+    pub const PAD_TRIGGER_LEVELS: u8 = 4;
     #[derive(Copy, Clone)]
     pub struct Settings {
         pub user_channels: [u8; 2],
@@ -128,12 +145,13 @@ pub mod settings {
         pub aftertouch_curve: u8,
         pub velocity_enabled: u8,
         pub velocity_curve: u8,
+        pub pad_trigger_level: u8,
         pub aftertouch_mode: u8,
     }
     thread_local! {
         static STATE: std::cell::RefCell<Settings> = std::cell::RefCell::new(Settings {
             user_channels:[0;2], brightness:7,palette:4, mirror_enabled:0,aftertouch_curve:0,
-            velocity_enabled: 1, velocity_curve: 1, aftertouch_mode: 1,
+            velocity_enabled: 1, velocity_curve: 1, aftertouch_mode: 1, pad_trigger_level: 0,
         });
     }
     pub fn with<T>(f: impl FnOnce(&Settings) -> T) -> T {
@@ -399,3 +417,73 @@ mod mk2;
 #[cfg(feature = "launchpad-pro-mk3")]
 #[path = "note/pro_mk3.rs"]
 mod pro_mk3;
+
+#[cfg(feature = "launchpad-pro")]
+#[test]
+fn chord_clear_is_reserved_from_host_led_feedback() {
+    let mut a = NoteApp::new();
+    a.chord_mode = true;
+    a.on_enter();
+    pad(&mut a, 89, true);
+    a.on_midi(MidiEvent {
+        port: MidiPort::Midi,
+        status: 0xb0,
+        data1: 89,
+        data2: 22,
+    });
+    assert_eq!(color(89), 0xff0000);
+    pad(&mut a, 89, false);
+    assert!(messages().is_empty());
+}
+
+#[test]
+fn chord_overlaps_and_sustain_balance_note_events() {
+    let mut a = NoteApp::new();
+    a.chord_mode = true;
+    a.on_enter();
+    let clear = if cfg!(feature = "launchpad-pro-mk3") {
+        60
+    } else {
+        89
+    };
+    let controls = [
+        clear,
+        note::BUTTONS[1],
+        note::BUTTONS[2],
+        17,
+        18,
+        27,
+        28,
+        16,
+    ];
+    let mut held = [false; 100];
+    let mut seed = 483u32;
+    for _ in 0..4096 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let i = (seed >> 24) as usize;
+        let p = if i < 192 {
+            layout::grid_pad(i % 64)
+        } else {
+            controls[i % 8]
+        };
+        held[p as usize] ^= true;
+        pad(&mut a, p, held[p as usize]);
+    }
+    a.on_exit();
+    let mut sounding = [false; 128];
+    for msg in messages() {
+        let n = msg[1] as usize;
+        match msg[0] {
+            0x90 => {
+                assert!(!sounding[n] && msg[2] > 0, "duplicate attack {msg:?}");
+                sounding[n] = true;
+            }
+            0x80 => {
+                assert!(sounding[n], "unmatched release {msg:?}");
+                sounding[n] = false;
+            }
+            _ => panic!("unexpected MIDI {msg:?}"),
+        }
+    }
+    assert!(!sounding.contains(&true));
+}

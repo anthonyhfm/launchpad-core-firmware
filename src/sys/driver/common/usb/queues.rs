@@ -7,7 +7,7 @@ use super::midi::{SysexMessage, UsbMidiPacket};
 
 pub const MIDI_RX_QUEUE_SIZE: usize = 1025;
 pub const SYSEX_RX_QUEUE_SIZE: usize = 5;
-pub const MIDI_TX_QUEUE_SIZE: usize = 64;
+pub const MIDI_TX_QUEUE_SIZE: usize = 128 + 16 + 1;
 
 pub struct Ring<T, const N: usize> {
     buffer: [T; N],

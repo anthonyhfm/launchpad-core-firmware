@@ -19,6 +19,8 @@ pub(super) const MODES: &[(u8, AppId, u32, u32)] = &[
     (21, AppId::Note, 0x0080ff, 0x002040),
     #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
     (22, AppId::Scale, 0xff0080, 0x400020),
+    #[cfg(not(feature = "launchpad-pro-mk3"))]
+    (23, AppId::Chord, 0xff8000, 0x402000),
 ];
 
 const PALETTE_RAINBOW_BUTTON: u8 = 25;

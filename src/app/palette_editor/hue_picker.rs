@@ -3,6 +3,7 @@
 
 use crate::app::palette_editor::{BACK_BUTTON, hsv_to_rgb, scale_color};
 use crate::sys::led;
+use crate::utils::layout::grid_pad;
 
 const HUE_MAX: u8 = 252;
 const HUE_STEP: u8 = 4;
@@ -16,7 +17,7 @@ pub enum Action {
 pub fn render(factor: u8) {
     for i in 0..64 {
         let color = hsv_to_rgb(i * 4, HUE_MAX, HUE_MAX);
-        led::set(sel_pos_to_pad(i), scale_color(color, factor));
+        led::set(grid_pad(i as usize), scale_color(color, factor));
     }
 
     led::set(BACK_BUTTON, scale_color(0xff2000, factor));
@@ -34,10 +35,6 @@ pub fn handle_press(index: u8) -> Action {
     } else {
         Action::Select(pos * HUE_STEP)
     }
-}
-
-fn sel_pos_to_pad(pos: u8) -> u8 {
-    (pos / 8 + 1) * 10 + (pos % 8 + 1)
 }
 
 fn pad_to_sel_pos(pad: u8) -> u8 {

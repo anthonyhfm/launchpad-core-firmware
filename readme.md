@@ -37,6 +37,7 @@ Alternatively, download the `.syx` file from the [releases page](../../releases)
 - Performance Mode
   - Bottom row mirroring on the Launchpad Pro Mk3
 - Programmer Mode
+- [Chord Mode](#chord-mode) with 14 chord slots, sustain and bank lock
 - Custom boot animation
 
 ## Device Support
@@ -53,11 +54,26 @@ Novation Launchpad support:
 | Launchpad Mini Mk1              |   ✅    | ❌  |       ❌        |      ❌       |
 | Launchpad S                     |   ✅    | ❌  |       ❌        |      ❌       |
 
+## Chord Mode
+
+On **Launchpad Pro MK3**, select Live (12) in Setup, exit Setup and press **Chord (95)**. Hold **Shift** to light buttons **94–97** orange. Tap **Note (94)** or **Chord (95)** while holding Shift, then release Shift. Note and Chord pulse green while the shared settings are open. Choose a scale, root and MIDI channel, then tap Note or Chord to play.
+
+The Pro MK3 switches pages as soon as you press a page button (93–98). Tap to stay on the new page. Hold for about 350 ms or use another control while holding the button to return to the previous page on release. This also works with Shift + Note or Shift + Chord. For example, hold Shift and Chord, tap a new root, then release Chord to resume playing with that root.
+
+On **all other models**, select **23** in Setup and exit. This is the third pad from the left in the second row from the bottom. Hold 96 to edit the scale and root, or use Shift + Note on the original Pro.
+
+Grid addresses start at 11 in the lower left and increase by 1 to the right and 10 upwards. Columns 1–5 play individual notes and column 6 plays triads over the regular USB MIDI port. Up and Down change the octave.
+
+- Hold one of the 14 bank pads in columns 7–8 above the bottom row and tap notes or triads to add or remove pitches. The last slot you press is the one you edit. Its pad and selected notes light up red. You can also hold the notes first to capture them in ascending pitch order. Each slot stores up to eight distinct pitches until power-off.
+- Hold **17** for sustain. Tap **18** to lock the bank while playing melodies.
+- Hold **Clear** (60 on Pro MK3, 89 elsewhere) and press a slot to erase it.
+
+Run `sh tests/note.sh` for the Note, Scale and Chord tests across all seven device profiles. Use `sh tests/chord-coreemu.sh /path/to/launchpadpromk3-firmware-483.syx` to test all seven devices and compare the Pro MK3 grid with Novation firmware 483. Set `COREEMU_DIR` if the emulator checkout is outside the sibling `launchpad-core-emulator` directory.
+
 ## Roadmap
 
 - Complete native Live instrument modes
 - Note Mode
-- Chord Mode
 - Custom Modes via Novation Components on all Launchpads
 - Sequencer Mode
 - Core Configurator app
@@ -66,7 +82,7 @@ Novation Launchpad support:
 
 ## Build
 
-Release builds use Rust 1.100.1 with the targets in `rust-toolchain.toml`. All firmware code, including Performance, DAW, the drivers and coreFS, uses `opt-level = 3`.
+Release builds use Rust 1.100.1 with the targets in `rust-toolchain.toml`. The shared Note, Scale and Chord grid uses `opt-level = "z"` to keep pad loops compact. The rest of the firmware, including the drivers and coreFS, uses `opt-level = 3`.
 
 Build a firmware package using one of the cargo aliases:
 

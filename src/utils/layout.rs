@@ -25,3 +25,7 @@ pub fn xy_to_dr(xy: u8) -> u8 {
 pub fn dr_to_xy(dr: u8) -> u8 {
     return DR_XY[(dr as usize) % 128];
 }
+
+pub fn grid_pad(slot: usize) -> u8 {
+    11 + slot as u8 / 8 * 10 + slot as u8 % 8
+}

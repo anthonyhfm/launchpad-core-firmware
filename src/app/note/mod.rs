@@ -3,19 +3,24 @@
 
 use super::performance::apply_velocity_curve;
 use super::{AftertouchEvent, App, AppId, MidiEvent, MidiPort, SurfaceEvent};
+use crate::utils::layout::grid_pad as index;
 use crate::{
     driver,
     sys::{led, settings},
     utils::device::{Model, is_grid},
 };
 
+#[cfg(test)]
+#[path = "grid/lib.rs"]
+mod instrument_grid;
+use instrument_grid::{Grid, Layout};
+mod chord;
 #[cfg(not(feature = "launchpad-pro"))]
 mod modern;
 #[cfg(feature = "launchpad-pro")]
 mod pro;
 mod scales;
-
-use scales::PRESETS;
+use scales::intervals;
 
 const PRO: bool = cfg!(feature = "launchpad-pro");
 const OFF: u8 = 255;
@@ -62,6 +67,9 @@ impl NoteConfig {
 }
 
 pub struct NoteApp {
+    pub(super) chord_mode: bool,
+    grid: Grid,
+    chord_octave: u8,
     pub(super) scale_only: bool,
     root: u8,
     scale: usize,
@@ -73,20 +81,13 @@ pub struct NoteApp {
     controls: pro::Controls,
     octave: i16,
     transpose: i16,
-    pitches: [u8; 64],
-    held: [bool; 64],
     pressure: u8,
-    local: [u8; 128],
-    remote: [u8; 128],
     #[cfg(any(feature = "launchpad-x", feature = "compact-note"))]
     note_ticks: u16,
     editing: bool,
     requested: Option<AppId>,
 }
 
-fn index(slot: usize) -> u8 {
-    11 + slot as u8 / 8 * 10 + slot as u8 % 8
-}
 // Live follows the physical surface. Standalone instruments rotate the grid.
 #[cfg(not(feature = "launchpad-pro"))]
 fn grid_led(pad: u8, color: u32) {
@@ -100,9 +101,17 @@ fn slot(pad: u8) -> usize {
     ((pad / 10 - 1) * 8 + pad % 10 - 1) as usize
 }
 
+#[inline(never)]
+fn send(status: u8, n: u8, v: u8) {
+    driver::send_midi(MidiPort::Midi, &[status, n, v]);
+}
+
 impl NoteApp {
     pub const fn new() -> Self {
         Self {
+            chord_mode: false,
+            grid: Grid::NEW,
+            chord_octave: 4,
             scale_only: false,
             root: 0,
             #[cfg(not(feature = "launchpad-pro"))]
@@ -113,11 +122,7 @@ impl NoteApp {
             scale: if PRO { 25 } else { 0 },
             octave: 3,
             transpose: 0,
-            pitches: [OFF; 64],
-            held: [false; 64],
             pressure: 0,
-            local: [0; 128],
-            remote: [0; 128],
             #[cfg(any(feature = "launchpad-x", feature = "compact-note"))]
             note_ticks: 0,
             editing: false,
@@ -127,9 +132,10 @@ impl NoteApp {
 
     // Launchpad Pro Programmer's Reference pp. 6–8, and Launchpad X User
     // Guide pp. 18–21. In Scale mode each step advances one scale degree.
+    #[inline(never)]
     fn pitch(&self, i: usize) -> u8 {
         let chromatic_pro = PRO && !self.scale_only;
-        let intervals = PRESETS[self.scale];
+        let intervals = intervals(self.scale);
         #[cfg(not(feature = "launchpad-pro"))]
         let Some(step) = self.step(i, intervals.len()) else {
             return OFF;
@@ -164,9 +170,13 @@ impl NoteApp {
             self.draw_menu();
             return;
         }
+        if self.chord_mode {
+            self.draw_chords();
+            return;
+        }
         self.controls();
         for i in 0..64 {
-            self.pitches[i] = self.pitch(i);
+            self.grid.pitches[i] = self.pitch(i);
             self.draw_pad(i);
         }
     }
@@ -185,8 +195,10 @@ impl NoteApp {
 
     #[inline(never)]
     fn refresh(&self, pitch: u8) {
-        if !self.editing {
-            for (i, &n) in self.pitches.iter().enumerate() {
+        if self.chord_mode && !self.editing {
+            self.paint_chords();
+        } else if !self.editing {
+            for (i, &n) in self.grid.pitches.iter().enumerate() {
                 if n == pitch {
                     self.draw_pad(i);
                 }
@@ -194,38 +206,26 @@ impl NoteApp {
         }
     }
 
-    #[inline(never)]
     fn send(&self, status: u8, n: u8, v: u8) {
-        driver::send_midi(MidiPort::Midi, &[status | self.config.channel, n, v]);
+        send(status | self.config.channel, n, v)
     }
 
-    // Overlapping pads share one voice. Release it only on the last lift.
+    fn velocity(value: u8) -> u8 {
+        settings::with(|s| {
+            if s.velocity_enabled == 0 {
+                127
+            } else {
+                apply_velocity_curve(s.velocity_curve, value).max(1)
+            }
+        })
+    }
+
     fn play(&mut self, i: usize, pressed: bool, value: u8) {
-        let n = self.pitches[i];
-        if n == OFF || self.held[i] == pressed {
-            return;
-        }
-        self.held[i] = pressed;
-        let count = &mut self.local[n as usize];
-        if pressed {
-            *count += 1;
-            if *count == 1 {
-                let v = settings::with(|s| {
-                    if s.velocity_enabled == 0 {
-                        127
-                    } else {
-                        apply_velocity_curve(s.velocity_curve, value).max(1)
-                    }
-                });
-                self.send(0x90, n, v);
-            }
-        } else {
-            *count -= 1;
-            if *count == 0 {
-                self.send(0x80, n, 0);
-            }
-        }
-        self.refresh(n);
+        let velocity = if pressed { Self::velocity(value) } else { 0 };
+        let layout = self.chord_mode.then(|| self.layout());
+        self.grid
+            .play(i, velocity, layout, self.config.channel, send);
+        self.refresh(self.grid.pitches[i]);
     }
 
     #[inline(never)]
@@ -234,13 +234,7 @@ impl NoteApp {
             driver::send_midi(MidiPort::Midi, &[0xd0 | self.config.channel, 0]);
             self.pressure = 0;
         }
-        for (n, &count) in self.local.iter().enumerate() {
-            if count != 0 {
-                self.send(0x80, n as u8, 0);
-            }
-        }
-        self.local.fill(0);
-        self.held.fill(false);
+        self.grid.silence(self.config.channel, send);
     }
 }
 
@@ -248,7 +242,7 @@ impl NoteApp {
 impl NoteApp {
     fn set_channel(&mut self, channel: usize) {
         self.config.channel = channel as u8;
-        self.remote.fill(0);
+        self.grid.remote.fill(0);
     }
 
     #[inline(never)]
@@ -264,10 +258,10 @@ impl NoteApp {
     }
 
     fn draw_pad(&self, i: usize) {
-        let n = self.pitches[i];
+        let n = self.grid.pitches[i];
         let color = if n == OFF {
             Self::INVALID
-        } else if self.local[n as usize] != 0 || self.remote[n as usize] != 0 {
+        } else if self.grid.local[n as usize] != 0 || self.grid.remote[n as usize] != 0 {
             Self::ACTIVE
         } else {
             self.key_color((n as i16 - self.transpose).rem_euclid(12) as u8, 0)
@@ -285,6 +279,7 @@ impl NoteApp {
         ]
     }
 
+    #[inline(never)]
     fn surface(&mut self, event: SurfaceEvent) {
         let p = event.index;
         #[cfg(any(feature = "launchpad-x", feature = "compact-note"))]
@@ -322,6 +317,7 @@ impl App for NoteApp {
     fn on_enter(&mut self) {
         self.draw();
     }
+    #[inline(never)]
     fn on_exit(&mut self) {
         self.silence();
         #[cfg(feature = "launchpad-pro")]
@@ -330,14 +326,19 @@ impl App for NoteApp {
         {
             self.note_ticks = 0;
         }
-        self.remote.fill(0);
+        self.grid.remote.fill(0);
         self.editing = false;
     }
 
+    #[inline(never)]
     fn on_surface(&mut self, event: SurfaceEvent) {
+        if self.chord_mode && !self.editing && self.chord_controls(event) {
+            return;
+        }
         self.surface(event);
     }
 
+    #[inline(never)]
     fn on_tick(&mut self) {
         #[cfg(any(feature = "launchpad-x", feature = "compact-note"))]
         if self.note_ticks != 0 && !self.editing {
@@ -356,13 +357,23 @@ impl App for NoteApp {
         self.requested.take()
     }
 
+    #[inline(never)]
     fn on_aftertouch(&mut self, event: AftertouchEvent) {
-        if !is_grid(event.index) || !self.held[slot(event.index)] {
+        if !is_grid(event.index) {
+            return;
+        }
+        let i = slot(event.index);
+        let notes = self.grid.notes(i, self.chord_mode);
+        if notes.is_empty() {
             return;
         }
         let v = event.value.min(127);
         match settings::with(|s| s.aftertouch_mode) {
-            1 => self.send(0xa0, self.pitches[slot(event.index)], v),
+            1 => {
+                for &n in notes {
+                    self.send(0xa0, n, v);
+                }
+            }
             2 => {
                 self.pressure = v;
                 driver::send_midi(MidiPort::Midi, &[0xd0 | self.config.channel, v]);
@@ -371,6 +382,7 @@ impl App for NoteApp {
         }
     }
 
+    #[inline(never)]
     fn on_midi(&mut self, event: MidiEvent) {
         if (PRO && self.editing)
             || event.port != MidiPort::Midi
@@ -382,7 +394,9 @@ impl App for NoteApp {
         }
         let active = match event.status & 0xf0 {
             #[cfg(feature = "launchpad-pro")]
-            0xb0 if pro::control(event.data1) => {
+            0xb0 if pro::control(event.data1)
+                && !(self.chord_mode && event.data1 == chord::CLEAR) =>
+            {
                 led::novation_raw(event.data1, event.data2);
                 return;
             }
@@ -390,7 +404,7 @@ impl App for NoteApp {
             0x90 => event.data2 != 0,
             _ => return,
         };
-        self.remote[event.data1 as usize] = if active { event.data2 } else { 0 };
+        self.grid.remote[event.data1 as usize] = if active { event.data2 } else { 0 };
         self.refresh(event.data1);
     }
 }
