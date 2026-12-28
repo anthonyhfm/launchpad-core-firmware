@@ -12,6 +12,7 @@ use crate::sys::driver::common::storage::ExtFlash;
 
 use embassy_executor::Spawner;
 use embassy_stm32::rcc::*;
+use embassy_stm32::time::Hertz;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Ticker};
@@ -19,8 +20,33 @@ use crate::app::{AppHost, AppId, SurfaceEvent};
 use crate::sys::driver;
 use crate::sys::settings;
 use static_cell::StaticCell;
+use stm32_metapac as pac;
 
 type SharedAppHost = Mutex<CriticalSectionRawMutex, AppHost>;
+
+fn board_clock() -> (Hertz, PllPreDiv) {
+    let enr = pac::RCC.ahb1enr();
+    let was_enabled = enr.read().gpioben();
+    enr.modify(|w| w.set_gpioben(true));
+    let _ = enr.read();
+
+    for pin in 5..=7 {
+        pac::GPIOB
+            .moder()
+            .modify(|w| w.set_moder(pin, pac::gpio::vals::Moder::INPUT));
+        pac::GPIOB
+            .pupdr()
+            .modify(|w| w.set_pupdr(pin, pac::gpio::vals::Pupdr::FLOATING));
+    }
+    let board_id = (pac::GPIOB.idr().read().0 >> 5) & 0b111;
+    enr.modify(|w| w.set_gpioben(was_enabled));
+
+    if board_id == 0 {
+        (Hertz(6_000_000), PllPreDiv::DIV3)
+    } else {
+        (Hertz(24_000_000), PllPreDiv::DIV12)
+    }
+}
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -30,15 +56,16 @@ async fn main(_spawner: Spawner) {
 
     let mut config = embassy_stm32::Config::default();
 
+    let (freq, prediv) = board_clock();
     config.rcc.hse = Some(Hse {
-        freq: embassy_stm32::time::Hertz(24_000_000),
+        freq,
         mode: HseMode::Oscillator,
     });
 
     config.rcc.pll_src = PllSource::HSE;
 
     config.rcc.pll = Some(Pll {
-        prediv: PllPreDiv::DIV12,
+        prediv,
         mul: PllMul::MUL168,
         divp: Some(PllPDiv::DIV4),
         divq: Some(PllQDiv::DIV7),

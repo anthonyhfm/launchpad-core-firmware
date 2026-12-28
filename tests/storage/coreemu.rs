@@ -64,6 +64,11 @@ fn boot(model: Model, bin: &[u8], nor: Option<&[u8]>, stock: bool) -> Machine {
     } else {
         advance(&mut m, 3500);
     }
+    if model == Model::MiniMk3 {
+        let clocks = m.system().rcc.clocks();
+        assert_eq!(clocks.hclk, 84_000_000);
+        assert_eq!(clocks.usb, 48_000_000);
+    }
     inquiry(&mut m, model, stock);
     m
 }
