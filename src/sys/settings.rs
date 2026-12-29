@@ -14,7 +14,7 @@ mod files;
 pub(crate) use files::CATALOG_BYTES;
 #[cfg(corefs)]
 mod legacy;
-#[cfg(all(corefs, feature = "launchpad-pro"))]
+#[cfg(all(corefs, any(feature = "launchpad-pro", feature = "launchpad-mk2")))]
 pub(crate) use legacy::valid_wire_len;
 
 #[cfg(feature = "pad-trigger-threshold")]
@@ -80,6 +80,16 @@ impl Settings {
     // Share validation across the different settings update call sites.
     #[inline(never)]
     fn sanitize(&mut self) {
+        #[cfg(feature = "launchpad-mk2")]
+        {
+            // Zero follows the corresponding bootloader channel.
+            if !(5..=7).contains(&self.user_channels[0]) {
+                self.user_channels[0] = 0;
+            }
+            if !(13..=15).contains(&self.user_channels[1]) {
+                self.user_channels[1] = 0;
+            }
+        }
         if self.brightness > 7 {
             self.brightness = 7;
         }

@@ -14,15 +14,17 @@ const BASIC_SETTINGS_SIZE: usize = 7;
 const PALETTE_OFFSET: usize = SETTINGS_DATA_OFFSET + BASIC_SETTINGS_SIZE;
 const CUSTOM_PALETTE_BYTES: usize = 3 * 3 * 128;
 const BASE_WIRE_SIZE: usize = PALETTE_OFFSET + CUSTOM_PALETTE_BYTES;
-const SETTINGS_WIRE_SIZE: usize = BASE_WIRE_SIZE + cfg!(feature = "pad-trigger-threshold") as usize;
+const SETTINGS_WIRE_SIZE: usize = BASE_WIRE_SIZE
+    + cfg!(feature = "pad-trigger-threshold") as usize
+    + 2 * cfg!(feature = "launchpad-mk2") as usize;
 
 #[inline(never)]
 pub(super) fn load(settings: &mut Settings) -> storage::Result<()> {
     let mut buf = [0; SETTINGS_WIRE_SIZE];
-    if !storage::read_legacy(&mut buf, validate_wire_image)? {
+    let Some(len) = storage::read_legacy(&mut buf, valid_wire_len)? else {
         return Ok(());
-    }
-    let input = &buf[..valid_wire_len(&buf).unwrap()];
+    };
+    let input = &buf[..len];
     settings.brightness = input[SETTINGS_DATA_OFFSET];
     settings.velocity_enabled = input[SETTINGS_DATA_OFFSET + 1];
     settings.velocity_curve = input[SETTINGS_DATA_OFFSET + 2];
@@ -44,13 +46,13 @@ pub(super) fn load(settings: &mut Settings) -> storage::Result<()> {
             .unwrap_or(DEFAULT_PAD_TRIGGER_LEVEL);
     }
 
+    #[cfg(feature = "launchpad-mk2")]
+    if let Some(&[a, b]) = input.get(BASE_WIRE_SIZE..) {
+        settings.user_channels = [a, b];
+    }
     settings.sanitize();
     settings.fill_empty_custom_palettes();
     Ok(())
-}
-
-fn validate_wire_image(input: &[u8]) -> bool {
-    valid_wire_len(input).is_some()
 }
 
 #[inline(never)]

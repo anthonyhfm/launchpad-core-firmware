@@ -17,6 +17,8 @@ mod utils {
 }
 mod driver {
     pub fn set_brightness(_: u8) {}
+    #[cfg(feature = "launchpad-mk2")]
+    pub use launchpad_pro as launchpad_mk2;
     pub mod launchpad_pro {
         pub mod flash {
             pub use crate::{END, Flash, PAGE, START};
@@ -26,8 +28,12 @@ mod driver {
 use storage::{Error, Result};
 
 pub const PAGE: u32 = 1024;
-pub const START: u32 = 0x0801_bc00;
-pub const END: u32 = 0x0801_fc00;
+pub const START: u32 = if cfg!(feature = "launchpad-pro") {
+    0x0801_bc00
+} else {
+    0x0801_c000
+};
+pub const END: u32 = START + CAP as u32;
 const LEGACY: usize = (0x0801_e000 - START) as usize;
 const CAP: usize = 16 * 1024;
 const MAX_FILE: usize = 6 * (2048 - 16);
@@ -142,6 +148,7 @@ fn rejects_wrong_size_and_foreign_storage() {
     }
 }
 
+#[cfg(feature = "launchpad-pro")]
 #[test]
 fn original_pro_trigger_zero_survives_reset() -> Result<()> {
     Flash::new().install(usize::MAX);
@@ -160,21 +167,151 @@ fn original_pro_trigger_zero_survives_reset() -> Result<()> {
     Ok(())
 }
 
-fn legacy_flash(trigger: Option<u8>) -> Flash {
+fn legacy_flash(extension: &[u8]) -> Flash {
     let mut bus = Flash::new();
     let mut record = vec![3, 1, 2, 1, 2, 4, 1];
     record.extend([23; 1152]);
-    record.extend(trigger);
+    record.extend_from_slice(extension);
     bus.mem[LEGACY..LEGACY + 6].copy_from_slice(b"COREFW");
     bus.mem[LEGACY + 6..LEGACY + 10].copy_from_slice(&storage::crc32(&record).to_le_bytes());
     bus.mem[LEGACY + 10..LEGACY + 10 + record.len()].copy_from_slice(&record);
     bus
 }
 
+#[cfg(feature = "launchpad-pro")]
+const EXTENSION: &[u8] = &[2];
+#[cfg(feature = "launchpad-mk2")]
+const EXTENSION: &[u8] = &[6, 14];
+
+#[cfg(feature = "launchpad-mk2")]
+#[test]
+fn legacy_channels_follow_bootloader_unless_valid() -> Result<()> {
+    for (old, channels) in [
+        (&[][..], [0, 0]),
+        (&[5, 15], [5, 15]),
+        (&[7, 13], [7, 13]),
+        (&[4, 14], [0, 14]),
+        (&[6, 16], [6, 0]),
+    ] {
+        legacy_flash(old).install(usize::MAX);
+        settings::load();
+        assert_eq!(settings::get().user_channels, channels);
+        boot(snapshot(), usize::MAX)?;
+        settings::load();
+        assert_eq!(settings::get().user_channels, channels);
+        assert_eq!(ops(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_legacy_survives_interrupted_format_and_page_reuse() -> Result<()> {
+    let mut bus = legacy_flash(EXTENSION);
+    // Sparse remnants, including the SDK page, left by earlier installs.
+    for i in 0..6 {
+        bus.mem[0x1800 + 80 + 9 * i] = 0;
+    }
+    bus.mem[LEGACY + 1169 + EXTENSION.len()] = 42;
+    bus.mem[0x3000..0x3000 + 864]
+        .iter_mut()
+        .step_by(96)
+        .for_each(|b| *b = 3);
+    bus.mem[0x3c00..0x3c04].copy_from_slice(b"CFW\0");
+    bus.mem[0x3c04..0x3c98].fill(17);
+    bus.mem[CAP - 1] = 0;
+    let original = bus.mem.clone();
+    bus.install(usize::MAX);
+    storage::mount()?;
+    let writes = ops();
+    for cut in 1..=writes {
+        assert_eq!(boot(original.clone(), cut), Err(Error::Io));
+        let interrupted = snapshot();
+        assert_eq!(interrupted[2048..], original[2048..]);
+        boot(interrupted, usize::MAX)?;
+        settings::load();
+        assert_eq!(settings::get().custom_palette, [[[23; 128]; 3]; 3]);
+        assert!(storage::exists("/.migrated")?);
+    }
+    assert_eq!(storage::available()?, 12288);
+    assert_eq!(storage::remove("/.legacy"), Err(Error::InvalidPath));
+    assert_eq!(
+        storage::write_atomic("/.legacy", b"x"),
+        Err(Error::InvalidPath)
+    );
+    upload("/apps/large.capp", &[43; 8192])?;
+    boot(snapshot(), usize::MAX)?;
+    settings::load();
+    assert_eq!(settings::get().brightness, 3);
+    let mut buf = [0; 512];
+    let len = storage::read("/.legacy", &mut buf)?;
+    let mut restored = vec![255; CAP];
+    let mut pos = 0;
+    while pos < len {
+        let start = u16::from_le_bytes(buf[pos..pos + 2].try_into().unwrap()) as usize;
+        let n = u16::from_le_bytes(buf[pos + 2..pos + 4].try_into().unwrap()) as usize;
+        restored[start..start + n].copy_from_slice(&buf[pos + 4..pos + 4 + n]);
+        pos += 4 + n;
+    }
+    assert_eq!(pos, len);
+    restored[LEGACY..LEGACY + 1169 + EXTENSION.len()]
+        .copy_from_slice(&original[LEGACY..LEGACY + 1169 + EXTENSION.len()]);
+    assert_eq!(restored, original);
+    Ok(())
+}
+
+#[test]
+fn refuses_oversized_or_corrupt_mixed_media_before_erase() {
+    for invalid_crc in [true, false] {
+        let mut bus = legacy_flash(EXTENSION);
+        if invalid_crc {
+            bus.mem[LEGACY + 6] ^= 1;
+            bus.mem[0x3000] = 12;
+        } else {
+            bus.mem[0x3000..0x3200].fill(12);
+        }
+        let original = bus.mem.clone();
+        bus.install(usize::MAX);
+        settings::load();
+        assert_eq!(storage::mount(), Err(Error::UnknownMedia));
+        assert_eq!(snapshot(), original);
+        assert_eq!(ops(), 0);
+    }
+}
+
+#[test]
+fn legacy_does_not_authorize_reformatting_a_damaged_filesystem() {
+    for (offset, tag) in [
+        (0x3000, b"DATA".as_slice()),
+        (0x3000, b"ROOT"),
+        (0x3008, b"littlefs"),
+        (0x3008, b"CoreLFS1"),
+        (0x3008, b"coreFS01"),
+    ] {
+        let mut bus = legacy_flash(EXTENSION);
+        bus.mem[offset..offset + tag.len()].copy_from_slice(tag);
+        assert_eq!(boot(bus.mem, usize::MAX), Err(Error::UnknownMedia));
+        assert_eq!(ops(), 0);
+    }
+}
+
+#[test]
+fn largest_backup_leaves_room_for_settings_and_an_app() -> Result<()> {
+    let mut bus = legacy_flash(EXTENSION);
+    bus.mem[0x3000..0x3000 + 508].fill(42);
+    bus.install(usize::MAX);
+    settings::load();
+    assert_eq!(storage::read("/.legacy", &mut [0; 512])?, 512);
+    upload("/apps/abcdefghijklmnopqrstuvwxyz012345.capp", &[23; 8192])?;
+    boot(snapshot(), usize::MAX)?;
+    settings::load();
+    assert_eq!(settings::get().custom_palette, [[[23; 128]; 3]; 3]);
+    Ok(())
+}
+
 #[test]
 fn interrupted_import_keeps_the_legacy_record() -> Result<()> {
-    for trigger in [None, Some(2)] {
-        let bus = legacy_flash(trigger);
+    for extension in [b"".as_slice(), EXTENSION] {
+        let bus = legacy_flash(extension);
         let original = bus.mem.clone();
         bus.install(usize::MAX);
         storage::mount()?;
@@ -193,7 +330,20 @@ fn interrupted_import_keeps_the_legacy_record() -> Result<()> {
             settings::load();
             assert!(storage::exists("/.migrated")?);
             assert_eq!(settings::get().custom_palette, [[[23; 128]; 3]; 3]);
-            assert_eq!(settings::get().pad_trigger_level, trigger.unwrap_or(1));
+            #[cfg(feature = "launchpad-pro")]
+            assert_eq!(
+                settings::get().pad_trigger_level,
+                extension.first().copied().unwrap_or(1)
+            );
+            #[cfg(feature = "launchpad-mk2")]
+            assert_eq!(
+                settings::get().user_channels,
+                if extension.is_empty() {
+                    [0, 0]
+                } else {
+                    [6, 14]
+                }
+            );
         }
     }
     Ok(())
@@ -201,9 +351,9 @@ fn interrupted_import_keeps_the_legacy_record() -> Result<()> {
 
 #[test]
 fn legacy_import_and_all_settings_fit() -> Result<()> {
-    let bus = legacy_flash(Some(2));
+    let bus = legacy_flash(EXTENSION);
     let original = bus.mem.clone();
-    for index in [LEGACY + 6, LEGACY + 1170, CAP - 1] {
+    for index in [0, 2047, LEGACY + 6, LEGACY + 1169] {
         let mut corrupt = original.clone();
         corrupt[index] ^= 1;
         assert_eq!(boot(corrupt, usize::MAX), Err(Error::UnknownMedia));
@@ -214,7 +364,10 @@ fn legacy_import_and_all_settings_fit() -> Result<()> {
     assert!(storage::exists("/.migrated")?);
     assert_eq!(&snapshot()[LEGACY..], &original[LEGACY..]);
     assert_eq!(settings::get().custom_palette, [[[23; 128]; 3]; 3]);
+    #[cfg(feature = "launchpad-pro")]
     assert_eq!(settings::get().pad_trigger_level, 2);
+    #[cfg(feature = "launchpad-mk2")]
+    assert_eq!(settings::get().user_channels, [6, 14]);
     let writes = ops();
     settings::update(|s| s.brightness = 5);
     settings::save();

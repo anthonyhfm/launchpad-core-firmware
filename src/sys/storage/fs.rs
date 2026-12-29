@@ -83,17 +83,20 @@ pub(crate) fn flash_info() -> Option<crate::driver::FlashInfo> {
     })
 }
 
-pub(crate) fn read_legacy(buf: &mut [u8], valid: fn(&[u8]) -> bool) -> Result<bool> {
+pub(crate) fn read_legacy(
+    buf: &mut [u8],
+    valid_len: fn(&[u8]) -> Option<usize>,
+) -> Result<Option<usize>> {
     let mut session = Session::acquire()?;
     let dev = &mut session.volume()?.dev;
     dev.probe()?;
     for &addr in LEGACY {
         dev.legacy(addr, buf)?;
-        if valid(buf) {
-            return Ok(true);
+        if let Some(len) = valid_len(buf) {
+            return Ok(Some(len));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 // Extent v1. Older firmware rejects the out-of-range block number and
@@ -112,6 +115,7 @@ fn writable() -> Result<()> {
     }
 }
 
+const LEGACY_BACKUP: &[u8] = b"/.legacy";
 const ROOT: u32 = u32::from_le_bytes(*b"ROOT");
 const DATA: u32 = u32::from_le_bytes(*b"DATA");
 const DIR: u32 = 0xfffe;
@@ -211,6 +215,10 @@ impl Catalog {
         b[12..16].copy_from_slice(&(self.end as u32).to_le_bytes());
         let crc = crc32(&b[8..self.end]);
         b[4..8].copy_from_slice(&crc.to_le_bytes());
+        #[cfg(any(feature = "launchpad-pro", feature = "launchpad-mk2"))]
+        if v.generation == 0 {
+            v.dev.check_initial_root(&b[4..self.end])?;
+        }
         #[cfg(feature = "components")]
         {
             v.dev.erase_with(dst, poll)?;
@@ -499,7 +507,21 @@ pub fn mount() -> Result<()> {
         end: HEADER,
     };
     if v.generation == 0 {
+        #[cfg(not(any(feature = "launchpad-pro", feature = "launchpad-mk2")))]
         v.dev.prepare_format()?;
+        #[cfg(any(feature = "launchpad-pro", feature = "launchpad-mk2"))]
+        {
+            // Use the startup catalog as scratch. Keep the entire settings
+            // reserve and enough metadata for /apps and its first package.
+            const START: usize = HEADER + 7 + LEGACY_BACKUP.len();
+            const END: usize = START + 512;
+            const _: () = assert!(END + crate::sys::settings::CATALOG_BYTES + 64 <= SIZE as usize);
+            let n = v.dev.prepare_format(&mut catalog.bytes[START..END])?;
+            if n != 0 {
+                catalog.append(LEGACY_BACKUP, INLINE, n as u32, &[])?;
+                catalog.end += n;
+            }
+        }
         catalog.commit(v, 0, &mut || {})?;
     } else {
         v.dev.check_mounted()?;
@@ -833,7 +855,7 @@ fn change(path: &str, change: Change<'_>) -> Result<()> {
         if path == b"/" {
             return Err(Error::IsDirectory);
         }
-        if reserved(path) {
+        if reserved(path) || (INTERNAL && path == LEGACY_BACKUP) {
             return Err(Error::InvalidPath);
         }
         let old = match cat.find(path) {

@@ -22,6 +22,9 @@ rustc --edition 2024 --test -O -C debug-assertions=yes --cfg corefs \
     --cfg 'feature="launchpad-pro"' --cfg 'feature="pad-trigger-threshold"' \
     tests/storage/pro.rs -o "$out/pro"
 "$out/pro" --test-threads=1
+rustc --edition 2024 --test -O -C debug-assertions=yes --cfg corefs \
+    --cfg 'feature="launchpad-mk2"' tests/storage/pro.rs -o "$out/mk2"
+"$out/mk2" --test-threads=1
 rustc --edition 2024 --test --cfg corefs tests/usb_reenumeration.rs -o "$out/usb"
 "$out/usb"
 rustc --edition 2024 --test --cfg corefs --cfg 'feature="pma-raw-rx"' tests/usb_reenumeration.rs -o "$out/usb-raw"

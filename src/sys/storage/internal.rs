@@ -14,11 +14,7 @@ pub(super) const XIP_BASE: usize = START as usize;
 pub(super) const SIZE: u32 = PAGE * 2;
 pub(super) const COUNT: u32 = (END - START) / SIZE;
 const _: () = assert!(COUNT * SIZE == END - START);
-#[cfg(feature = "launchpad-mk2")]
-pub(super) const LEGACY: &[u32] = &[];
-#[cfg(feature = "launchpad-pro")]
 pub(super) const LEGACY: &[u32] = &[0x0801_e000];
-#[cfg(feature = "launchpad-pro")]
 const LEGACY_OFFSET: usize = (LEGACY[0] - START) as usize;
 
 #[cfg(feature = "launchpad-pro")]
@@ -55,12 +51,6 @@ impl Device {
         Ok(())
     }
 
-    #[cfg(feature = "launchpad-mk2")]
-    pub fn legacy(&self, _: u32, _: &mut [u8]) -> Result<()> {
-        Err(Error::Unsupported)
-    }
-
-    #[cfg(feature = "launchpad-pro")]
     pub fn legacy(&self, addr: u32, data: &mut [u8]) -> Result<()> {
         if !self.ready || addr != LEGACY[0] {
             return Err(Error::Bounds);
@@ -87,24 +77,79 @@ impl Device {
         Ok(bytes)
     }
 
-    #[cfg(feature = "launchpad-mk2")]
-    pub fn prepare_format(&self) -> Result<()> {
-        // Other firmware may have used the top 16 KiB for presets.
-        if self.flash.bytes().iter().any(|&b| b != 0xff) {
-            return Err(Error::UnknownMedia);
+    // Old CoreFW updated only the settings bytes, preserving neighbours
+    // left by previous firmware. Save those bytes before reusing any page.
+    // Block zero is checked separately against the first catalog before erase.
+    pub fn prepare_format(&self, out: &mut [u8]) -> Result<usize> {
+        let bytes = self.flash.bytes();
+        let used = crate::sys::settings::valid_wire_len(&bytes[LEGACY_OFFSET..]).unwrap_or(0);
+        // A missing root must never turn a damaged filesystem into a
+        // new volume just because the old settings page is still intact.
+        for block in bytes.chunks_exact(SIZE as usize) {
+            if matches!(&block[..4], b"ROOT" | b"DATA")
+                || matches!(&block[8..16], b"littlefs" | b"CoreLFS1" | b"coreFS01")
+            {
+                return Err(Error::UnknownMedia);
+            }
         }
-        Ok(())
+        let mut end = 0;
+        for range in [
+            SIZE as usize..LEGACY_OFFSET,
+            LEGACY_OFFSET + used..bytes.len(),
+        ] {
+            let mut pos = range.start;
+            while pos < range.end {
+                if bytes[pos] == 0xff {
+                    pos += 1;
+                    continue;
+                }
+                if used == 0 {
+                    return Err(Error::UnknownMedia);
+                }
+                let start = pos;
+                while pos < range.end && bytes[pos] != 0xff {
+                    pos += 1;
+                }
+                // Little-endian volume offset, length, then a run of non-FF bytes.
+                let n = pos - start;
+                let run = out.get_mut(end..end + 4 + n).ok_or(Error::UnknownMedia)?;
+                run[..2].copy_from_slice(&(start as u16).to_le_bytes());
+                run[2..4].copy_from_slice(&(n as u16).to_le_bytes());
+                run[4..].copy_from_slice(&bytes[start..pos]);
+                end += run.len();
+            }
+        }
+        Ok(end)
     }
 
-    #[cfg(feature = "launchpad-pro")]
-    pub fn prepare_format(&self) -> Result<()> {
-        let (lower, legacy) = self.flash.bytes().split_at(LEGACY_OFFSET);
-        let (stock, gap) = lower.split_at(STOCK_LEN);
-        let used = crate::sys::settings::valid_wire_len(legacy).unwrap_or(0);
-        if !legacy[used..].iter().all(|&b| b == 0xff)
-            || !gap.iter().all(|&b| b == 0xff)
-            || !(stock.iter().all(|&b| b == 0xff) || crc32(stock) == STOCK_CRC)
+    pub fn check_initial_root(&self, body: &[u8]) -> Result<()> {
+        let first = &self.flash.bytes()[..SIZE as usize];
+        #[cfg(feature = "launchpad-pro")]
+        if crc32(&first[..STOCK_LEN]) == STOCK_CRC && first[STOCK_LEN..].iter().all(|&b| b == 0xff)
         {
+            return Ok(());
+        }
+        if first.iter().all(|&b| b == 0xff) {
+            return Ok(());
+        }
+        if crate::sys::settings::valid_wire_len(&self.flash.bytes()[LEGACY_OFFSET..]).is_none() {
+            return Err(Error::UnknownMedia);
+        }
+        // A reset can interrupt the first catalog write. Only retry if
+        // every programmed byte matches the expected prefix, ROOT last.
+        let written = first[..4].iter().any(|&b| b != 0xff);
+        if first[4 + body.len()..].iter().any(|&b| b != 0xff)
+            || (written && &first[4..4 + body.len()] != body)
+        {
+            return Err(Error::UnknownMedia);
+        }
+        let (actual, expected) = if written {
+            (&first[..4], b"ROOT".as_slice())
+        } else {
+            (&first[4..4 + body.len()], body)
+        };
+        let prefix = actual.iter().rposition(|&b| b != 0xff).map_or(0, |i| i + 1);
+        if actual[..prefix] != expected[..prefix] {
             return Err(Error::UnknownMedia);
         }
         Ok(())
