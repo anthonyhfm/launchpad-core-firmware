@@ -10,6 +10,7 @@ use crate::driver::launchpad_mk2::flash::{END, Flash, PAGE, START};
 use crate::driver::launchpad_pro::flash::{END, Flash, PAGE, START};
 
 pub(crate) type Bus = Flash;
+pub(super) const XIP_BASE: usize = START as usize;
 pub(super) const SIZE: u32 = PAGE * 2;
 pub(super) const COUNT: u32 = (END - START) / SIZE;
 const _: () = assert!(COUNT * SIZE == END - START);

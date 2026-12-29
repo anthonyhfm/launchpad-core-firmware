@@ -13,6 +13,7 @@ unsafe impl Sync for Slot {}
 static SLOT: Slot = Slot(UnsafeCell::new(MaybeUninit::uninit()));
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
+static UPLOADING: AtomicBool = AtomicBool::new(false);
 static MOUNTED: AtomicBool = AtomicBool::new(false);
 
 struct Session;
@@ -95,6 +96,22 @@ pub(crate) fn read_legacy(buf: &mut [u8], valid: fn(&[u8]) -> bool) -> Result<bo
     Ok(false)
 }
 
+// Extent v1. Older firmware rejects the out-of-range block number and
+// leaves the volume intact. No changes to the existing DATA/INLINE formats.
+pub(crate) const INTERNAL: bool = cfg!(any(feature = "launchpad-pro", feature = "launchpad-mk2"));
+const XIP: u32 = 0x8000;
+fn extent(first: u32) -> bool {
+    INTERNAL && (XIP..XIP + COUNT).contains(&first)
+}
+
+fn writable() -> Result<()> {
+    if UPLOADING.load(Ordering::Relaxed) {
+        Err(Error::Busy)
+    } else {
+        Ok(())
+    }
+}
+
 const ROOT: u32 = u32::from_le_bytes(*b"ROOT");
 const DATA: u32 = u32::from_le_bytes(*b"DATA");
 const DIR: u32 = 0xfffe;
@@ -118,7 +135,7 @@ fn crc_byte(mut crc: u32) -> u32 {
 }
 
 #[inline(never)]
-fn update_crc(mut crc: u32, bytes: &[u8]) -> u32 {
+pub(crate) fn update_crc(mut crc: u32, bytes: &[u8]) -> u32 {
     for &byte in bytes {
         crc = crc_byte(crc ^ byte as u32);
     }
@@ -227,7 +244,10 @@ impl Catalog {
         let first = u16::from_le_bytes([bytes[4], bytes[5]]) as u32;
         let n = 7 + bytes[6] as usize;
         let len = if first == INLINE { size as usize } else { 0 };
-        if n > bytes.len() || len > bytes.len() - n || (first >= COUNT && first < DIR) {
+        if n > bytes.len()
+            || len > bytes.len() - n
+            || (first >= COUNT && first < DIR && !extent(first))
+        {
             return Err(Error::Corrupt);
         }
         let start = *pos;
@@ -335,7 +355,7 @@ impl Catalog {
         }
     }
 
-    fn user_room(&self, path: &[u8]) -> Result<usize> {
+    fn user_capacity(&self) -> Result<usize> {
         let mut reserve = crate::sys::settings::CATALOG_BYTES;
         let mut pos = HEADER;
         while let Some((name, file)) = self.next(&mut pos)? {
@@ -343,7 +363,13 @@ impl Catalog {
                 reserve = reserve.saturating_sub(file.end - file.start);
             }
         }
-        self.room(path)?.checked_sub(reserve).ok_or(Error::NoSpace)
+        Ok((self.bytes.len() - self.end).saturating_sub(reserve))
+    }
+
+    fn user_room(&self, path: &[u8]) -> Result<usize> {
+        self.user_capacity()?
+            .checked_sub(7 + path.len())
+            .ok_or(Error::NoSpace)
     }
 
     fn publish(&mut self, v: &mut Volume, dst: u32, poll: &mut dyn FnMut()) -> Result<()> {
@@ -360,6 +386,15 @@ impl Catalog {
         let mut pos = HEADER;
         while let Some((_, file)) = self.next(&mut pos)? {
             if file.first >= DIR {
+                continue;
+            }
+            if extent(file.first) {
+                if file.size == 0 || file.size > 8192 {
+                    return Err(Error::Corrupt);
+                }
+                for i in 0..file.size.div_ceil(SIZE) {
+                    free.claim(file.first - XIP + i)?;
+                }
                 continue;
             }
             let mut block = file.first;
@@ -475,8 +510,13 @@ pub fn mount() -> Result<()> {
     Ok(())
 }
 
+// Keep the large catalog in one stack frame and share the mount/path
+// checks across the different metadata, streaming and settings operations.
 #[inline(never)]
-fn access<T>(path: &str, f: impl FnOnce(&mut Volume, &mut Catalog) -> Result<T>) -> Result<T> {
+fn with_catalog(
+    path: &str,
+    f: &mut dyn FnMut(&mut Volume, &mut Catalog) -> Result<()>,
+) -> Result<()> {
     let mut session = Session::mounted()?;
     validate(path)?;
     let v = session.volume()?;
@@ -489,8 +529,19 @@ fn access<T>(path: &str, f: impl FnOnce(&mut Volume, &mut Catalog) -> Result<T>)
     f(v, &mut cat)
 }
 
+fn access<T>(path: &str, f: impl FnOnce(&mut Volume, &mut Catalog) -> Result<T>) -> Result<T> {
+    let mut once = Some(f);
+    let mut result = None;
+    with_catalog(path, &mut |v, c| {
+        result = Some(once.take().unwrap()(v, c)?);
+        Ok(())
+    })?;
+    result.ok_or(Error::Io)
+}
+
 #[inline(never)]
 pub(crate) fn edit_inline(f: impl FnOnce(&mut Catalog) -> Result<()>) -> Result<()> {
+    writable()?;
     access("/", |v, cat| {
         f(cat)?;
         if cat.dirty {
@@ -517,6 +568,7 @@ pub(crate) fn edit_block<'a>(
     poll: &mut dyn FnMut(),
     edit: impl FnOnce(Option<&'a [u8]>) -> Result<Option<[&'a [u8]; 2]>>,
 ) -> Result<()> {
+    writable()?;
     // The paths are internal constants, just like edit_inline's keys.
     // Validate them in debug builds and in the host tests.
     debug_assert!(validate(path).is_ok() && !reserved(path.as_bytes()));
@@ -639,6 +691,21 @@ impl Reader<'_> {
 
     fn read_chunk(&mut self, data: &mut [u8]) -> Result<usize> {
         let n = data.len().min(self.left as usize);
+        if extent(self.block) {
+            let mut out = &mut data[..n];
+            while !out.is_empty() {
+                let part = out.len().min((SIZE - self.offset % SIZE) as usize);
+                self.dev.read(
+                    self.block - XIP + self.offset / SIZE,
+                    self.offset % SIZE,
+                    &mut out[..part],
+                )?;
+                self.offset += part as u32;
+                self.left -= part as u32;
+                out = &mut out[part..];
+            }
+            return Ok(n);
+        }
         if self.block == INLINE {
             data[..n].copy_from_slice(&self.inline[..n]);
             self.inline = &self.inline[n..];
@@ -678,20 +745,7 @@ pub fn read_stream<T>(path: &str, f: impl FnOnce(&mut Reader<'_>) -> Result<T>) 
         if file.first == DIR {
             return Err(Error::IsDirectory);
         }
-        let inline = if file.first == INLINE {
-            &cat.bytes[file.end - file.size as usize..file.end]
-        } else {
-            &[][..]
-        };
-        let mut reader = Reader {
-            dev: &mut v.dev,
-            inline,
-            block: file.first,
-            left: file.size,
-            offset: 0,
-            crc: !0,
-            error: None,
-        };
+        let mut reader = file_reader(&mut v.dev, cat, file);
         let value = f(&mut reader)?;
         reader.error.map_or(Ok(value), Err)
     })
@@ -773,6 +827,7 @@ enum Change<'a> {
 
 #[inline(never)]
 fn change(path: &str, change: Change<'_>) -> Result<()> {
+    writable()?;
     access(path, |v, cat| {
         let path = path.as_bytes();
         if path == b"/" {
@@ -862,3 +917,8 @@ pub fn write_stream(path: &str, f: impl FnOnce(&mut Writer<'_>) -> Result<()>) -
     let mut once = Some(f);
     change(path, Change::Stream(&mut |w| once.take().unwrap()(w)))
 }
+
+// Management uses the same catalog and allocation rules as local operations.
+#[path = "management.rs"]
+mod management;
+pub(crate) use management::*;

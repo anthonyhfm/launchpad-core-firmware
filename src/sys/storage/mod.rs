@@ -2,6 +2,8 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Management wire status is discriminant + 1. Append new errors only.
+#[repr(u8)]
 pub enum Error {
     Unsupported,
     NotMounted,
@@ -22,6 +24,9 @@ pub enum Error {
     InvalidPath,
     Bounds,
     BufferTooSmall,
+    Fragmented,
+    Incompatible,
+    Stale,
 }
 pub type Result<T> = core::result::Result<T, Error>;
 

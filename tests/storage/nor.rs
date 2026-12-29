@@ -797,3 +797,68 @@ fn silent_program_failure_and_lost_commit_ack() -> Result<()> {
     assert_eq!(&buf[..5], b"retry");
     Ok(())
 }
+
+#[test]
+fn upload_power_loss_and_management() -> Result<()> {
+    let path = "/apps/atomic.capp";
+    let write = |data: &[u8]| -> Result<()> {
+        let mut tx = storage::Upload::begin(path, data.len() as u32)?;
+        assert!(matches!(storage::Upload::begin(path, 1), Err(Error::Busy)));
+        assert_eq!(storage::mkdir("/other"), Err(Error::Busy));
+        for part in data.chunks(448) {
+            tx.push(part)?;
+        }
+        tx.commit(storage::crc32(data), |_, r| {
+            let mut out = vec![0; data.len()];
+            r.exact(&mut out)?;
+            assert_eq!(out, data);
+            Ok(())
+        })
+    };
+    reset();
+    storage::mount()?;
+    let old = [23; 401];
+    let new = [73; 4103];
+    write(&old)?;
+    let before = image();
+    let generation = storage::usage()?.generation;
+    let start = ops();
+    let plan = storage::preflight(path, new.len() as u32)?;
+    assert_eq!(plan.blocks, 2);
+    assert!(plan.replacing);
+    assert_eq!(ops(), start);
+    write(&new)?;
+    assert!(matches!(
+        storage::page("/apps", generation, 0, |_, _| true),
+        Err(Error::Stale)
+    ));
+    for cut in 1..=ops() - start {
+        interrupt(&before, cut);
+        storage::mount()?;
+        assert!(write(&new).is_err());
+        reboot();
+        storage::mount()?;
+        let mut out = [0; 401];
+        assert_eq!(storage::read(path, &mut out)?, old.len());
+        assert_eq!(out, old);
+    }
+    Ok(())
+}
+
+#[test]
+fn settings_save_deferred_while_upload_is_open() -> Result<()> {
+    reset();
+    settings::load();
+    let tx = storage::Upload::begin("/apps/atomic.capp", 50)?;
+    let start = ops();
+    settings::update(|s| s.brightness = 3);
+    settings::save();
+    assert_eq!(ops(), start);
+    drop(tx);
+    settings::retry_deferred();
+    reboot();
+    settings::load();
+    assert_eq!(settings::get().brightness, 3);
+    assert!(!storage::exists("/apps")?);
+    Ok(())
+}

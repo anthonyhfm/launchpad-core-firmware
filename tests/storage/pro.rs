@@ -334,3 +334,105 @@ fn cancelled_odd_write_and_full_user_catalog() -> Result<()> {
     assert_eq!(&buf, b"old");
     Ok(())
 }
+
+fn upload(path: &str, data: &[u8]) -> Result<()> {
+    let mut tx = storage::Upload::begin(path, data.len() as u32)?;
+    for bytes in data.chunks(448) {
+        tx.push(bytes)?;
+    }
+    tx.commit(storage::crc32(data), |_, r| {
+        assert!(r.xip().is_some());
+        let mut out = vec![0; data.len()];
+        r.exact(&mut out)?;
+        assert_eq!(out, data);
+        Ok(())
+    })
+}
+
+#[test]
+fn xip_full_size_and_interrupted_replacement() -> Result<()> {
+    let path = "/apps/test.capp";
+    boot(vec![255; CAP], usize::MAX)?;
+    let count = ops();
+    let plan = storage::preflight(path, 8192)?;
+    assert_eq!((plan.blocks, plan.spare), (4, 2));
+    assert_eq!(ops(), count);
+    assert!(!storage::exists("/apps")?);
+    upload(path, &[42; 8192])?;
+    boot(snapshot(), usize::MAX)?;
+    assert!(matches!(
+        storage::preflight(path, 8192),
+        Err(Error::NoSpace)
+    ));
+    let mut out = [0; 8192];
+    assert_eq!(storage::read(path, &mut out)?, 8192);
+    assert_eq!(out, [42; 8192]);
+    storage::remove(path)?;
+    upload(path, &[37; 2051])?;
+    let before = snapshot();
+    let incoming = [67; 2053];
+    boot(before.clone(), usize::MAX)?;
+    upload(path, &incoming)?;
+    let writes = ops();
+    for cut in 1..=writes {
+        boot(before.clone(), cut)?;
+        assert_eq!(upload(path, &incoming), Err(Error::Io));
+        boot(snapshot(), usize::MAX)?;
+        assert_eq!(storage::read(path, &mut out)?, 2051);
+        assert_eq!(out[..2051], [37; 2051]);
+    }
+    Ok(())
+}
+
+#[test]
+fn xip_fragmentation_and_root_collision() -> Result<()> {
+    boot(vec![255; CAP], usize::MAX)?;
+    let mut data = [42; 2052];
+    data[2048..].copy_from_slice(b"ROOT");
+    assert_eq!(upload("/apps/test.capp", &data), Err(Error::Corrupt));
+    boot(snapshot(), usize::MAX)?;
+    assert!(!storage::exists("/apps")?);
+    for i in 0..6 {
+        upload(&format!("/apps/{i}.capp"), &[42; 20])?;
+    }
+    let mut files: Vec<_> = (0..6)
+        .map(|i| {
+            let p = format!("/apps/{i}.capp");
+            (
+                storage::read_stream(&p, |r| Ok(r.xip().unwrap())).unwrap(),
+                p,
+            )
+        })
+        .collect();
+    files.sort();
+    for (_, p) in files.iter().step_by(2) {
+        storage::remove(p)?;
+    }
+    let usage = storage::usage()?;
+    assert_eq!(usage.available, 6144);
+    assert!(usage.contiguous < 6144);
+    assert!(matches!(
+        storage::preflight("/apps/z.capp", 6144),
+        Err(Error::Fragmented)
+    ));
+    Ok(())
+}
+
+#[test]
+fn settings_save_deferred_until_upload_commit() -> Result<()> {
+    Flash::new().install(usize::MAX);
+    settings::load();
+    let mut tx = storage::Upload::begin("/apps/atomic.capp", 8)?;
+    settings::update(|s| s.brightness = 2);
+    settings::save();
+    settings::flush_requested();
+    tx.push(b"app data")?;
+    tx.commit(storage::crc32(b"app data"), |_, _| Ok(()))?;
+    settings::retry_deferred();
+    settings::flush_requested();
+    boot(snapshot(), usize::MAX)?;
+    settings::load();
+    assert_eq!(settings::get().brightness, 2);
+    assert!(storage::exists("/apps/atomic.capp")?);
+    Ok(())
+}

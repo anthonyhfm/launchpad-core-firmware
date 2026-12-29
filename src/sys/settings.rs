@@ -217,11 +217,26 @@ pub fn save() {
 #[cfg(corefs)]
 fn persist() {
     let flags = STATE.fetch_and(PERSISTENT, Ordering::Relaxed);
-    #[cfg(any(feature = "launchpad-pro", feature = "launchpad-mk2"))]
-    let flags = flags & !REQUESTED;
-    if flags == (PERSISTENT | CHANGED)
-        && with(|s| crate::storage::edit_inline(|cat| files::store(s, cat))).is_err()
+    if flags & (PERSISTENT | CHANGED) == (PERSISTENT | CHANGED)
+        && let Err(error) = with(|s| crate::storage::edit_inline(|cat| files::store(s, cat)))
     {
-        STATE.fetch_or(CHANGED, Ordering::Relaxed);
+        let pending = if error == crate::storage::Error::Busy {
+            DEFERRED
+        } else {
+            0
+        };
+        STATE.fetch_or(CHANGED | pending, Ordering::Relaxed);
+    }
+}
+
+#[cfg(corefs)]
+const DEFERRED: u8 = 8;
+
+// A settings save that collided with an upload must survive its commit,
+// cancellation or timeout. Never force an unrelated open editor to save.
+#[cfg(corefs)]
+pub(crate) fn retry_deferred() {
+    if STATE.load(Ordering::Relaxed) & DEFERRED != 0 {
+        save();
     }
 }
