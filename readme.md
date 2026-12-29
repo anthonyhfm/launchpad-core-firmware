@@ -24,6 +24,7 @@ Alternatively, download the firmware from the [releases page](../../releases) an
   - ARM Assembly intrinsics to process inputs and lights in parallel
   - Asynchronous MIDI processing
 - coreFS storage for settings and palettes on X, Mini MK3, Pro MK3, the original Pro and MK2 (experimental on Pro and MK2)
+- Native Rust apps on coreFS models. Installed apps appear after the built-in modes in Setup. Select a mode and exit Setup to start it. Only run trusted code. USB-MIDI hosts can change apps and app data while no custom app is active.
 - [Roadrunner](https://github.com/anthonyhfm/lppmk3-roadrunner) support on the Launchpad Pro Mk3 (high-speed LED system)
 - DAW integration: Session control on all targets, model-specific page navigation and native faders
 - Multiple built-in color palettes
