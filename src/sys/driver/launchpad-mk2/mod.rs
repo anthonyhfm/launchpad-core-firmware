@@ -5,29 +5,27 @@ pub mod grid;
 pub mod inputs;
 pub mod leds;
 pub mod runtime;
-pub mod surface;
 pub mod usb;
 
 use crate::app::{AppHost, AppId, SurfaceEvent};
 use crate::sys::driver;
 use crate::sys::settings;
 use embassy_executor::Spawner;
+use embassy_futures::select::select;
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::rcc::*;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::mutex::Mutex;
-use embassy_time::{Duration, Ticker};
-use static_cell::StaticCell;
+use embassy_time::{Duration, Instant, Timer};
+use static_cell::{ConstStaticCell, StaticCell};
 
 const APP_VECTOR_TABLE: u32 = 0x0800_3400;
 
-type SharedAppHost = Mutex<CriticalSectionRawMutex, AppHost>;
-
 #[embassy_executor::main]
-async fn main(spawner: Spawner) {
+async fn main(_spawner: Spawner) {
     static GRID: StaticCell<grid::Grid> = StaticCell::new();
     static RUNTIME_DRIVER: StaticCell<runtime::RuntimeDriver> = StaticCell::new();
-    static APP_HOST: StaticCell<SharedAppHost> = StaticCell::new();
+    static APP_HOST: StaticCell<AppHost> = StaticCell::new();
+    static SYSEX: ConstStaticCell<usb::midi::SysexReceiver> =
+        ConstStaticCell::new(usb::midi::SysexReceiver::new());
 
     unsafe {
         (*cortex_m::peripheral::SCB::PTR)
@@ -65,23 +63,30 @@ async fn main(spawner: Spawner) {
     driver::install(runtime_driver);
     settings::load();
 
-    let app_host = APP_HOST.init(Mutex::new(AppHost::new(AppId::Boot)));
-    app_host.lock().await.init();
+    let app_host = APP_HOST.init_with(|| AppHost::new(AppId::Boot));
+    app_host.init();
     leds::start_scan(grid as *mut grid::Grid);
-    surface::spawn(&spawner, grid as *mut grid::Grid);
 
-    let mut ticker = Ticker::every(Duration::from_millis(1));
-
+    let mut next_tick = Instant::now() + Duration::from_millis(1);
+    let sysex = SYSEX.take();
     loop {
-        ticker.next().await;
-
-        let mut app_host_guard = app_host.lock().await;
-
-        while let Some(event) = usb::dequeue_midi_event() {
-            app_host_guard.route_midi_event(event);
+        // Check the deadline between USB batches. On the 48 MHz MK2,
+        // skip registering both wakeups while the ring already has data.
+        if Instant::now() < next_tick
+            && (usb::hardware::pma::rx_ready()
+                || select(Timer::at(next_tick), usb::hardware::pma::wait_rx())
+                    .await
+                    .is_second())
+        {
+            usb::drain_rx(app_host, sysex);
+            continue;
         }
+        next_tick += Duration::from_millis(1);
 
-        app_host_guard.route_tick_event();
+        // A busy RX ring can keep this task runnable. Decode the buttons
+        // here so they never have to wait for the executor to go idle.
+        grid.tick_1khz();
+        app_host.route_tick_event();
 
         while let Some(event) = grid.poll_event() {
             match event {
@@ -90,7 +95,7 @@ async fn main(spawner: Spawner) {
                         continue;
                     };
 
-                    app_host_guard.route_surface_event(SurfaceEvent {
+                    app_host.route_surface_event(SurfaceEvent {
                         pressed: true,
                         index,
                         value,
@@ -101,17 +106,13 @@ async fn main(spawner: Spawner) {
                         continue;
                     };
 
-                    app_host_guard.route_surface_event(SurfaceEvent {
+                    app_host.route_surface_event(SurfaceEvent {
                         pressed: false,
                         index,
                         value: 0,
                     });
                 }
             }
-        }
-
-        while let Some(message) = usb::dequeue_sysex_message() {
-            app_host_guard.receive_sysex(message.port, &message.data[..message.len]);
         }
     }
 }

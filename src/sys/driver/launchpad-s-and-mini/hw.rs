@@ -1,19 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 pub use stm32_metapac as pac;
 pub use stm32_metapac::Interrupt;
 
 pub const APP_VECTOR_TABLE: u32 = 0x0800_3000;
 pub const SYSCLK_HZ: u32 = 48_000_000;
 
-pub const EVENT_1KHZ: u32 = 1 << 0;
-pub const EVENT_200HZ: u32 = 1 << 1;
-pub const EVENT_20HZ: u32 = 1 << 2;
-
-static EVENTS: AtomicU32 = AtomicU32::new(0);
-static TICK_DIV: AtomicU32 = AtomicU32::new(0);
+static TICK: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" {
     fn WWDG();
@@ -137,8 +132,11 @@ pub fn init_tick_timer() {
     pac::TIM4.cr1().modify(|w| w.set_cen(true));
 }
 
-pub fn take_events(mask: u32) -> u32 {
-    EVENTS.fetch_and(!mask, Ordering::AcqRel) & mask
+// Called with TIM4 masked by the main loop.
+pub fn take_tick(_cs: &cortex_m::interrupt::CriticalSection) -> bool {
+    let pending = TICK.load(Ordering::Relaxed);
+    TICK.store(false, Ordering::Relaxed);
+    pending
 }
 
 #[unsafe(export_name = "TIM4")]
@@ -147,16 +145,6 @@ pub extern "C" fn tim4_handler() {
         return;
     }
 
-    let tick = TICK_DIV.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    let mut events = EVENT_1KHZ;
-    if tick % 5 == 0 {
-        events |= EVENT_200HZ;
-    }
-    if tick % 50 == 0 {
-        events |= EVENT_20HZ;
-    }
-
-    EVENTS.fetch_or(events, Ordering::Release);
-
+    TICK.store(true, Ordering::Relaxed);
     pac::TIM4.sr().write(|w| w.set_uif(false));
 }

@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
-use super::midi::{SysexMessage, UsbMidiPacket};
+#[cfg(not(feature = "pma-raw-rx"))]
+use super::midi::SysexMessage;
+use super::midi::UsbMidiPacket;
+#[cfg(not(feature = "pma-raw-rx"))]
 use crate::app::{MidiEvent, MidiPort};
 use core::cell::UnsafeCell;
 
+#[cfg(not(feature = "pma-raw-rx"))]
 pub const MIDI_RX_QUEUE_SIZE: usize = 1025;
 pub const USB_EVENTS_PER_PACKET: usize = 64 / 4;
+#[cfg(not(feature = "pma-raw-rx"))]
 pub const SYSEX_RX_QUEUE_SIZE: usize = if cfg!(feature = "components") {
     5 + USB_EVENTS_PER_PACKET
 } else {
@@ -92,7 +97,7 @@ impl Ring<UsbMidiPacket, MIDI_TX_QUEUE_SIZE> {
     }
 }
 
-#[cfg(not(feature = "components"))]
+#[cfg(not(any(feature = "components", feature = "pma-raw-rx")))]
 impl Ring<SysexMessage, SYSEX_RX_QUEUE_SIZE> {
     pub fn push_frame(&mut self, port: MidiPort, data: &[u8]) -> bool {
         let mut msg = SysexMessage::empty();
@@ -185,6 +190,7 @@ impl SysexQueue {
 }
 
 // Put the largest ring last to keep the smaller queues within a Thumb load offset.
+#[cfg(not(feature = "pma-raw-rx"))]
 #[repr(C)]
 pub struct UsbQueues {
     #[cfg(feature = "components")]
@@ -197,6 +203,7 @@ pub struct UsbQueues {
     pub midi_rx: Ring<MidiEvent, MIDI_RX_QUEUE_SIZE>,
 }
 
+#[cfg(not(feature = "pma-raw-rx"))]
 impl UsbQueues {
     // The next OUT packet can contain only channel events, only SysEx,
     // or a mix. Reserve for both extremes before enabling the endpoint.
@@ -232,6 +239,67 @@ impl UsbQueues {
             session: 0,
             midi_tx: Ring::new(UsbMidiPacket::empty()),
         }
+    }
+}
+
+// Reserve a complete transfer before arming the MIDI OUT endpoint.
+// The extra slot distinguishes a full ring from an empty one.
+#[cfg(feature = "pma-raw-rx")]
+#[repr(C)]
+pub struct UsbQueues {
+    pub midi_tx: Ring<UsbMidiPacket, MIDI_TX_QUEUE_SIZE>,
+    raw_rx: Ring<UsbMidiPacket, { 16 * USB_EVENTS_PER_PACKET + 1 }>,
+    reset_pending: bool,
+}
+
+#[cfg(feature = "pma-raw-rx")]
+impl UsbQueues {
+    pub const fn new() -> Self {
+        Self {
+            midi_tx: Ring::new(UsbMidiPacket::empty()),
+            raw_rx: Ring::new(UsbMidiPacket::empty()),
+            reset_pending: false,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.clear_rx();
+        self.midi_tx.clear();
+    }
+
+    pub fn clear_rx(&mut self) {
+        self.raw_rx.clear();
+        // The app may still be reading a completed frame. Only thread mode
+        // may touch the parser, before consuming the next session's data.
+        self.reset_pending = true;
+    }
+
+    pub fn rx_ready(&self) -> bool {
+        !self.raw_rx.is_empty()
+    }
+
+    pub fn can_receive_packet(&self) -> bool {
+        self.raw_rx.free_space() >= USB_EVENTS_PER_PACKET
+    }
+
+    pub fn receive_packet(&mut self, events: impl ExactSizeIterator<Item = [u8; 4]>) {
+        debug_assert!(events.len() <= USB_EVENTS_PER_PACKET && self.can_receive_packet());
+        for data in events {
+            let pushed = self.raw_rx.push(UsbMidiPacket { data });
+            debug_assert!(pushed);
+        }
+    }
+
+    // Signal resume only on the transition from NAK to a full packet of space.
+    pub fn pop_rx(
+        &mut self,
+        receiver: &mut super::midi::SysexReceiver,
+    ) -> Option<(UsbMidiPacket, bool)> {
+        let packet = self.raw_rx.pop()?;
+        if core::mem::take(&mut self.reset_pending) {
+            receiver.reset();
+        }
+        Some((packet, self.raw_rx.free_space() == USB_EVENTS_PER_PACKET))
     }
 }
 

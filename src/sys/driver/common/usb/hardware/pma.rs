@@ -2,10 +2,10 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
 use super::super::UsbDeviceConfig;
+use super::super::UsbMidiPacket;
 use super::super::control::{SetupAction, control, handle_setup_request, next_ep0_chunk};
-use super::super::midi::{SysexReceiver, parse_usb_midi_packet};
+use super::super::midi::SysexReceiver;
 use super::super::queues::queues;
-use core::cell::UnsafeCell;
 use core::ptr;
 use stm32_metapac as pac;
 
@@ -58,22 +58,41 @@ const EP2: usize = 2;
 
 const EP_MAX_PACKET: usize = 64;
 
-struct PmaState {
-    sysex_rx: SysexReceiver,
+fn midi_out_ep(cfg: &UsbDeviceConfig) -> usize {
+    if cfg.use_ep2_for_out { EP2 } else { EP1 }
 }
 
-impl PmaState {
-    const fn new() -> Self {
-        Self {
-            sysex_rx: SysexReceiver::new(),
+#[cfg(not(feature = "launchpad-s-and-mini-common"))]
+static RX_READY: embassy_sync::waitqueue::AtomicWaker = embassy_sync::waitqueue::AtomicWaker::new();
+
+pub fn rx_ready() -> bool {
+    critical_section::with(|_| queues().rx_ready())
+}
+
+#[cfg(not(feature = "launchpad-s-and-mini-common"))]
+pub async fn wait_rx() {
+    use core::task::Poll;
+    core::future::poll_fn(|cx| {
+        RX_READY.register(cx.waker());
+        if rx_ready() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
         }
-    }
+    })
+    .await
 }
 
-struct PmaStateCell(UnsafeCell<PmaState>);
-unsafe impl Sync for PmaStateCell {}
-
-static PMA_STATE: PmaStateCell = PmaStateCell(UnsafeCell::new(PmaState::new()));
+pub fn pop_rx(receiver: &mut SysexReceiver) -> Option<UsbMidiPacket> {
+    critical_section::with(|_| {
+        let (packet, resume) = queues().pop_rx(receiver)?;
+        if resume {
+            let ep = midi_out_ep(control().cfg?);
+            unsafe { set_rx_stat(ep, EP_STAT_VALID) };
+        }
+        Some(packet)
+    })
+}
 
 fn pma_layout(cfg: &UsbDeviceConfig) -> (u16, u16, u16, u16, u16) {
     if cfg.use_ep2_for_out {
@@ -227,9 +246,6 @@ unsafe fn reset_bus() {
 
 fn reset_transport_session() {
     queues().clear();
-    unsafe {
-        (*PMA_STATE.0.get()).sysex_rx.reset();
-    }
 }
 
 unsafe fn reset_data_endpoint(ep: usize) {
@@ -269,7 +285,7 @@ fn service_ep(ep: usize) {
                     set_rx_stat(EP0, EP_STAT_VALID);
                 }
             }
-        } else if (ep == EP1 && !cfg.use_ep2_for_out) || (ep == EP2 && cfg.use_ep2_for_out) {
+        } else if ep == midi_out_ep(cfg) {
             if ctrl.configuration == 0 {
                 unsafe {
                     clear_ctr(ep, true, true);
@@ -279,18 +295,9 @@ fn service_ep(ep: usize) {
             }
             let rx_count_offset = (ep * 8 + 6) as u16;
             let rx_bytes = (unsafe { read_pma_u16(rx_count_offset) } & 0x03ff) as usize;
-            let mut buf = [0u8; EP_MAX_PACKET];
             let len = rx_bytes.min(EP_MAX_PACKET);
             let rx_addr = if ep == EP1 { ep1_rx_addr } else { ep2_rx_addr };
-            pma_read(rx_addr, &mut buf[..len]);
-
-            unsafe {
-                clear_ctr(ep, true, false);
-                write_pma_u16(rx_count_offset, rx_count(EP_MAX_PACKET));
-                set_rx_stat(ep, EP_STAT_VALID);
-            }
-
-            process_rx_packets(&buf[..len]);
+            process_rx_packets(ep, rx_addr, len);
         }
     }
 
@@ -366,18 +373,15 @@ fn process_setup(setup: [u8; 8]) {
                 if cfg.use_ep2_for_out {
                     reset_data_endpoint(EP2);
                 }
-                let out_ep = if cfg.use_ep2_for_out { EP2 } else { EP1 };
+                let out_ep = midi_out_ep(cfg);
                 write_pma_u16((out_ep * 8 + 6) as u16, rx_count(EP_MAX_PACKET));
             }
             if cfg_val != 0 {
+                // Reselecting the active configuration re-arms OUT as well.
+                queues().clear_rx();
                 unsafe {
-                    if cfg.use_ep2_for_out {
-                        set_tx_stat(EP1, EP_STAT_NAK);
-                        set_rx_stat(EP2, EP_STAT_VALID);
-                    } else {
-                        set_tx_stat(EP1, EP_STAT_NAK);
-                        set_rx_stat(EP1, EP_STAT_VALID);
-                    }
+                    set_tx_stat(EP1, EP_STAT_NAK);
+                    set_rx_stat(midi_out_ep(cfg), EP_STAT_VALID);
                 }
                 pump_tx();
             } else {
@@ -399,18 +403,33 @@ fn write_ep0_tx(ep: usize, addr: u16, data: &[u8]) {
     }
 }
 
-#[inline(never)]
-fn process_rx_packets(buf: &[u8]) {
-    let pma = unsafe { &mut *PMA_STATE.0.get() };
-    let q = queues();
+fn finish_rx(ep: usize, rearm: bool) {
+    unsafe {
+        clear_ctr(ep, true, false);
+        write_pma_u16((ep * 8 + 6) as u16, rx_count(EP_MAX_PACKET));
+        // Hardware leaves OUT at NAK after accepting a transfer.
+        if rearm {
+            set_rx_stat(ep, EP_STAT_VALID);
+        }
+    }
+}
 
-    for chunk in buf.chunks_exact(4) {
-        parse_usb_midi_packet(
-            chunk,
-            &mut pma.sysex_rx,
-            &mut |event| q.midi_rx.push(event),
-            &mut |port, data| q.sysex_rx.push_frame(port, data),
-        );
+fn process_rx_packets(ep: usize, addr: u16, len: usize) {
+    let q = queues();
+    #[cfg(not(feature = "launchpad-s-and-mini-common"))]
+    let was_empty = !q.rx_ready();
+    // Each USB-MIDI event occupies two consecutive PMA halfwords. Copy
+    // complete events straight into the ring before releasing the endpoint.
+    q.receive_packet((0..len / 4).map(|i| {
+        let offset = addr + 4 * i as u16;
+        let [a, b] = unsafe { read_pma_u16(offset) }.to_le_bytes();
+        let [c, d] = unsafe { read_pma_u16(offset + 2) }.to_le_bytes();
+        [a, b, c, d]
+    }));
+    finish_rx(ep, q.can_receive_packet());
+    #[cfg(not(feature = "launchpad-s-and-mini-common"))]
+    if was_empty && q.rx_ready() {
+        RX_READY.wake();
     }
 }
 

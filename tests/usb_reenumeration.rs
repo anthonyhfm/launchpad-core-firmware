@@ -201,6 +201,106 @@ fn enumeration_restarts_after_reset_with_runtime_descriptors() {
     }
 }
 
+#[cfg(feature = "pma-raw-rx")]
+#[test]
+fn raw_out_reserves_a_whole_transfer_and_resumes_once_across_wrap() {
+    let mut q = queues::UsbQueues::new();
+    let mut receiver = midi::SysexReceiver::new();
+    q.receive_packet([].into_iter());
+    assert!(!q.rx_ready());
+    for round in 0..3 {
+        for i in 0..16 {
+            assert!(q.can_receive_packet());
+            q.receive_packet([[round * 16 + i; 4]; 16].into_iter());
+        }
+        assert!(!q.can_receive_packet());
+        for i in 0..256 {
+            let (packet, resume) = q.pop_rx(&mut receiver).unwrap();
+            assert_eq!(packet.data, [round * 16 + (i / 16) as u8; 4]);
+            assert_eq!(resume, i == 15);
+            assert_eq!(q.can_receive_packet(), i >= 15);
+        }
+        assert!(!q.rx_ready());
+    }
+
+    // A short transfer may leave fewer than 16 free slots too.
+    for _ in 0..15 {
+        q.receive_packet([[0; 4]; 16].into_iter());
+    }
+    q.receive_packet([[9, 0x90, 60, 127]].into_iter());
+    assert!(!q.can_receive_packet());
+    assert!(q.pop_rx(&mut receiver).unwrap().1);
+    q.receive_packet([[0; 4]; 16].into_iter());
+    assert!(!q.can_receive_packet());
+    q.clear();
+    assert!(q.can_receive_packet());
+    assert!(!q.rx_ready());
+}
+
+#[cfg(feature = "pma-raw-rx")]
+#[test]
+fn raw_out_keeps_wire_order_and_discards_partial_frames_on_reset() {
+    let mut q = queues::UsbQueues::new();
+    let mut receiver = midi::SysexReceiver::new();
+    let mut messages = Vec::new();
+    let mut drain = |q: &mut queues::UsbQueues| {
+        while let Some((packet, _)) = q.pop_rx(&mut receiver) {
+            let mut note = None;
+            midi::parse_usb_midi_packet(
+                &packet.data,
+                &mut receiver,
+                &mut |event| {
+                    note = Some(event);
+                    true
+                },
+                &mut |port, data| {
+                    messages.push((port, data.to_vec()));
+                    true
+                },
+            );
+            if let Some(event) = note {
+                messages.push((event.port, vec![event.status, event.data1, event.data2]));
+            }
+        }
+    };
+    q.receive_packet([[4, 0xf0, 1, 2], [0x14, 0xf0, 3, 4]].into_iter());
+    drain(&mut q);
+    q.receive_packet([[9, 0x90, 60, 127]].into_iter());
+    assert!(q.midi_tx.push(midi::UsbMidiPacket::empty()));
+    q.clear();
+    assert!(q.midi_tx.is_empty());
+    q.receive_packet([[5, 0xf7, 0, 0], [0x15, 0xf7, 0, 0]].into_iter());
+    q.receive_packet([[4, 0xf0, 0x7d, 1], [0x19, 0x90, 61, 127], [5, 0xf7, 0, 0]].into_iter());
+    drain(&mut q);
+
+    // One 600-byte frame per cable, interleaved over multiple ring wraps.
+    for i in 0..200 {
+        for cable in 0..3 {
+            let cin = if i == 199 { 7 } else { 4 };
+            let first = if i == 0 { 0xf0 } else { cable };
+            let last = if i == 199 { 0xf7 } else { cable };
+            q.receive_packet([[cable << 4 | cin, first, cable, last]].into_iter());
+        }
+        drain(&mut q);
+    }
+    assert_eq!(messages.len(), 5);
+    assert_eq!(
+        messages[0],
+        (transport::MidiPort::Midi, vec![0x90, 61, 127])
+    );
+    assert_eq!(
+        messages[1],
+        (transport::MidiPort::Daw, vec![0xf0, 0x7d, 1, 0xf7])
+    );
+    for (cable, (port, data)) in messages[2..].iter().enumerate() {
+        assert_eq!(*port as usize, cable);
+        assert_eq!(data.len(), 600);
+        assert_eq!((data[0], data[599]), (0xf0, 0xf7));
+        assert_eq!(data[1..599], [cable as u8; 598]);
+    }
+}
+
+#[cfg(not(feature = "pma-raw-rx"))]
 #[test]
 fn full_midi_queues_clear_and_accept_only_the_new_session() {
     let mut q = queues::UsbQueues::new();
@@ -248,6 +348,7 @@ fn full_midi_queues_clear_and_accept_only_the_new_session() {
     }
 }
 
+#[cfg(not(feature = "pma-raw-rx"))]
 #[test]
 fn interrupted_sysex_cannot_cross_a_usb_reset() {
     let mut receiver = midi::SysexReceiver::new();

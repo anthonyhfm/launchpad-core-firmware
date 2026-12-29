@@ -133,11 +133,9 @@ impl Grid {
         bright_step
     }
 
-    pub async fn tick_1khz(&mut self) {
+    pub fn tick_1khz(&mut self) {
         self.inputs.decode_buttons(&self.button_raw);
     }
-
-    pub fn tick_200hz(&mut self) {}
 
     fn capture_selected_group_buttons(&mut self) {
         let base = self.button_capture_group as usize * SHIFT_BYTES_PER_SCAN;

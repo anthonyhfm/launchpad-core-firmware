@@ -18,6 +18,11 @@ impl Pad {
         m.run_until_us(14_000_000).unwrap();
         assert!(m.configured());
         m.drain();
+        match model {
+            Model::S => check_ep2_input(&mut m, 0x20),
+            Model::MiniMk1 => check_ep2_input(&mut m, 0x36),
+            _ => {}
+        }
         let mut pad = Self {
             m,
             cable: u8::from(!stock),
@@ -77,6 +82,41 @@ impl Pad {
         self.press(90, false);
         self.tap(p);
         self.tap(95);
+    }
+}
+
+fn check_ep2_input(m: &mut Machine, family: u8) {
+    let start = [4, 240, 126, 127];
+    let end = [7, 6, 1, 247];
+    let reply = [4, 32, 41, family];
+    // A partial inquiry must not survive USB re-enumeration.
+    assert_eq!(m.send(&[start]), 1);
+    m.run_until_us(m.time_us() + 10_000).unwrap();
+    m.usb_reset();
+    m.run_until_us(m.time_us() + 1_000_000).unwrap();
+    assert!(m.configured());
+    m.drain();
+    assert_eq!(m.send(&[end]), 1);
+    m.run_until_us(m.time_us() + 10_000).unwrap();
+    assert!(!m.drain().contains(&reply));
+
+    // The endpoint must resume after a full ring, including the final SysEx.
+    let mut burst = vec![[0x19, 0x90, 37, 5]; 768];
+    burst.extend([start, end]);
+    assert_eq!(m.send(&burst), burst.len());
+    m.run_until_us(m.time_us() + 80_000).unwrap();
+    assert!(m.drain().contains(&reply));
+
+    // Both pad edges must get through while the host sends LED feedback.
+    for (pressure, velocity) in [(1.0, 127), (0.0, 0)] {
+        m.button(11, pressure);
+        for i in 0..120 {
+            let events = [[0x19, 0x90, 37, i]; 32];
+            assert_eq!(m.send(&events), events.len());
+            m.run_until_us(m.time_us() + 1000).unwrap();
+        }
+        let notes: Vec<_> = m.drain().into_iter().filter(|p| p[0] == 0x19).collect();
+        assert_eq!(notes, [[0x19, 0x90, 36, velocity]]);
     }
 }
 

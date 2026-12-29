@@ -24,6 +24,8 @@ rustc --edition 2024 --test -O -C debug-assertions=yes --cfg corefs \
 "$out/pro" --test-threads=1
 rustc --edition 2024 --test --cfg corefs tests/usb_reenumeration.rs -o "$out/usb"
 "$out/usb"
+rustc --edition 2024 --test --cfg corefs --cfg 'feature="pma-raw-rx"' tests/usb_reenumeration.rs -o "$out/usb-raw"
+"$out/usb-raw"
 rustc --edition 2024 --test --cfg corefs --cfg 'feature="components"' tests/usb_reenumeration.rs -o "$out/usb-components"
 "$out/usb-components"
 rustc --edition 2024 --test --cfg corefs --cfg 'feature="components"' --cfg components_keyboard tests/usb_reenumeration.rs -o "$out/usb-keyboard"

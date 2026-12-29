@@ -73,6 +73,18 @@ impl SysexReceiver {
             MidiPort::Din => &mut self.other[1],
         };
         let mut len = self.len[cable];
+        // Most events in a long frame are three data bytes. Keep status
+        // bytes, restarts and overflow on the byte-wise path below.
+        #[cfg(feature = "pma-raw-rx")]
+        if let [a, b, c] = bytes
+            && (a | b | c) < 0x80
+            && len != 0
+            && len <= buf.len() - 3
+        {
+            buf[len..len + 3].copy_from_slice(bytes);
+            self.len[cable] = len + 3;
+            return None;
+        }
         for &byte in bytes {
             match byte {
                 0xf8..=0xff => continue,

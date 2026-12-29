@@ -6,9 +6,9 @@ mod runtime;
 mod surface;
 mod usb;
 
-use cortex_m_rt::entry;
 use crate::app::{AppHost, AppId, SurfaceEvent};
 use crate::sys::driver;
+use cortex_m_rt::entry;
 use runtime::RuntimeDriver;
 use stm32_metapac as _;
 use surface::Surface;
@@ -34,23 +34,27 @@ fn main() -> ! {
     usb::init();
     usb_enable_pullup();
 
+    // Owned by main. The USB IRQ only queues raw events.
+    static mut SYSEX: usb::midi::SysexReceiver = usb::midi::SysexReceiver::new();
+    let sysex = unsafe { &mut *core::ptr::addr_of_mut!(SYSEX) };
     static mut SURFACE: Surface = Surface::new();
     static mut RUNTIME: RuntimeDriver = RuntimeDriver::new(core::ptr::null_mut());
     static mut APP_HOST: core::mem::MaybeUninit<AppHost> = core::mem::MaybeUninit::uninit();
     let host = unsafe { &mut *core::ptr::addr_of_mut!(APP_HOST) }.write(AppHost::new(AppId::Boot));
 
-    let surface = unsafe { &mut *core::ptr::addr_of_mut!(SURFACE) };
-    surface.init();
-
+    // The app calls the driver synchronously. End each surface borrow
+    // before dispatching events that might call back into the driver.
+    let surface = core::ptr::addr_of_mut!(SURFACE);
     unsafe {
+        (*surface).init();
         let runtime = &mut *core::ptr::addr_of_mut!(RUNTIME);
-        runtime.set_surface(surface as *mut Surface);
+        runtime.set_surface(surface);
         driver::install(runtime);
         crate::sys::settings::load();
         host.init();
+        (*surface).start_scan();
     }
 
-    surface.start_scan();
     hw::init_tick_timer();
 
     unsafe {
@@ -58,16 +62,26 @@ fn main() -> ! {
     }
 
     loop {
-        while let Some(event) = usb::dequeue_midi_event() {
-            host.route_midi_event(event);
+        // Check and sleep atomically. A pending IRQ wakes WFI even when
+        // PRIMASK defers its handler until we leave the critical section.
+        let (ready, tick) = cortex_m::interrupt::free(|cs| {
+            let ready = usb::queues::queues().rx_ready();
+            let tick = hw::take_tick(cs);
+            if !ready && !tick {
+                cortex_m::asm::wfi();
+            }
+            (ready, tick)
+        });
+        if ready {
+            // Process at most one transfer's worth of events per tick check.
+            usb::drain_rx(host, sysex);
         }
 
-        while let Some(message) = usb::dequeue_sysex_message() {
-            host.receive_sysex(message.port, &message.data[..message.len]);
-        }
+        if tick {
+            unsafe { (*surface).tick_1khz() };
+            host.route_tick_event();
 
-        cortex_m::interrupt::free(|_| unsafe {
-            while let Some(event) = (&mut *core::ptr::addr_of_mut!(SURFACE)).poll_event() {
+            while let Some(event) = unsafe { (*surface).poll_event() } {
                 let event = match event {
                     surface::SurfaceEvent::Press { index, value } => SurfaceEvent {
                         pressed: true,
@@ -82,20 +96,7 @@ fn main() -> ! {
                 };
                 host.route_surface_event(event);
             }
-        });
-
-        if hw::take_events(hw::EVENT_1KHZ) != 0 {
-            unsafe {
-                (&mut *core::ptr::addr_of_mut!(SURFACE)).tick_1khz();
-            }
-            host.route_tick_event();
         }
-
-        if hw::take_events(hw::EVENT_200HZ | hw::EVENT_20HZ) != 0 {
-            // Reserved for USB polling and lower-rate surface work once raw USB MIDI is in place.
-        }
-
-        cortex_m::asm::wfi();
     }
 }
 

@@ -145,7 +145,8 @@ pub fn set_rgb(index: u8, r: u8, g: u8, b: u8) {
     set_rgb_raw(rotation::to_raw(index), r, g, b);
 }
 
-#[inline(never)]
+#[cfg_attr(feature = "launchpad-s-and-mini-common", inline(always))]
+#[cfg_attr(not(feature = "launchpad-s-and-mini-common"), inline(never))]
 pub fn set_rgb_raw(index: u8, r: u8, g: u8, b: u8) {
     update_base(index, LedColor::raw6(r, g, b));
     driver::set_rgb_led(index, r, g, b);

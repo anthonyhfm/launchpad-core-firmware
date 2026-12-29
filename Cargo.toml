@@ -70,6 +70,7 @@ compact-note = ["melodic"]
 app-config = ["melodic"]
 rgb-color = []
 pad-trigger-threshold = []
+pma-raw-rx = ["dep:critical-section"]
 
 launchpad-x = [
   "components",
@@ -113,10 +114,11 @@ launchpad-mini-mk3 = [
 
 mk2-live-config = ["launchpad-mk2"]
 launchpad-mk2 = [
+  "pma-raw-rx",
   "compact-note",
   "no-setup-btn",
   "rgb-color",
-  "dep:critical-section",
+  "dep:embassy-futures",
   "critical-section/restore-state-u8",
   "dep:embassy-executor",
   "dep:embassy-stm32",
@@ -132,11 +134,12 @@ launchpad-mk2 = [
 ]
 
 launchpad-pro = [
+  "pma-raw-rx",
   "pressure-sensitive",
   "app-config",
   "pad-trigger-threshold",
   "rgb-color",
-  "dep:critical-section",
+  "dep:embassy-futures",
   "critical-section/restore-state-u8",
   "dep:embassy-executor",
   "dep:embassy-stm32",
@@ -184,6 +187,7 @@ launchpad-mini-mk1 = [
 ]
 
 launchpad-s-and-mini-common = [
+  "pma-raw-rx",
   "compact-note",
   "no-setup-btn",
   "dep:stm32-metapac",

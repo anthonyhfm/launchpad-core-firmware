@@ -31,6 +31,7 @@ impl RuntimeDriver {
 }
 
 impl Driver for RuntimeDriver {
+    #[inline(always)]
     fn set_rgb_led(&mut self, index: u8, r: u8, g: u8, b: u8) {
         self.surface().set_rgb_led(index, r, g, b);
     }

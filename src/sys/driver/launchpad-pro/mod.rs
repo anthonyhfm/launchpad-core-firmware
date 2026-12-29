@@ -13,12 +13,13 @@ use crate::app::{AftertouchEvent, AppHost, AppId, SurfaceEvent};
 use crate::sys::driver;
 use crate::sys::settings;
 use embassy_executor::Spawner;
+use embassy_futures::select::select;
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
 use embassy_stm32::interrupt::InterruptExt;
 use embassy_stm32::rcc::*;
 use embassy_stm32::{Peri, peripherals};
 use embassy_time::{Duration, Ticker};
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 use stm32_metapac as pac;
 
 const APP_VECTOR_TABLE: u32 = 0x0800_6400;
@@ -28,6 +29,8 @@ async fn main(_spawner: Spawner) {
     static GRID: StaticCell<grid::Grid> = StaticCell::new();
     static RUNTIME_DRIVER: StaticCell<runtime::RuntimeDriver> = StaticCell::new();
     static APP_HOST: StaticCell<AppHost> = StaticCell::new();
+    static SYSEX: ConstStaticCell<usb::midi::SysexReceiver> =
+        ConstStaticCell::new(usb::midi::SysexReceiver::new());
 
     unsafe {
         (*cortex_m::peripheral::SCB::PTR)
@@ -80,22 +83,23 @@ async fn main(_spawner: Spawner) {
 
     let mut ticker = Ticker::every(Duration::from_millis(1));
     let mut tick_200hz_divider = 0u8;
+    let sysex = SYSEX.take();
 
     loop {
-        ticker.next().await;
+        // Check the surface deadline first, even under sustained USB load.
+        if select(ticker.next(), usb::hardware::pma::wait_rx())
+            .await
+            .is_second()
+        {
+            usb::drain_rx(app_host, sysex);
+            continue;
+        }
 
         grid.tick_1khz_collect();
 
         tick_200hz_divider = (tick_200hz_divider + 1) % 5;
         if tick_200hz_divider == 0 {
             grid.tick_200hz();
-        }
-
-        // USB RX is serviced by the PMA interrupt.  Keep MIDI ahead of the
-        // surface-event drain so a host note-on/note-off pair is not delayed
-        // behind a burst of local pad/aftertouch events.
-        while let Some(event) = usb::dequeue_midi_event() {
-            app_host.route_midi_event(event);
         }
 
         app_host.route_tick_event();
@@ -122,18 +126,9 @@ async fn main(_spawner: Spawner) {
             }
         }
 
-        drain_usb_sysex(app_host);
         settings::flush_requested();
 
         grid.tick_1khz_start();
-    }
-}
-
-// Keep the owned SysEx buffer outside the main task's poll frame.
-#[inline(never)]
-fn drain_usb_sysex(app_host: &mut AppHost) {
-    while let Some(ref message) = usb::dequeue_sysex_message() {
-        app_host.receive_sysex(message.port, &message.data[..message.len]);
     }
 }
 

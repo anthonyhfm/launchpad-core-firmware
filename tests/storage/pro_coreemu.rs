@@ -133,6 +133,25 @@ fn main() {
     assert!(low > limit, "stack crossed {limit:#x}");
     println!("Pro sampled stack margin {} bytes", low - limit);
 
+    // Interrupt an identity request. Its tail must not complete the old
+    // frame, and the next request must get through after a full RX burst.
+    let start = [4, 240, 126, 127];
+    let end = [7, 6, 1, 247];
+    assert_eq!(m.send(&[start]), 1);
+    advance(&mut m, 10);
+    m.usb_reset();
+    advance(&mut m, 1000);
+    assert!(m.configured());
+    m.drain();
+    assert_eq!(m.send(&[end]), 1);
+    advance(&mut m, 10);
+    assert!(!m.drain().contains(&[4, 32, 41, 81]));
+    let mut burst = vec![[0x19, 0x90, 36, 5]; 768];
+    burst.extend([start, end]);
+    assert_eq!(m.send(&burst), burst.len());
+    advance(&mut m, 50);
+    assert!(m.drain().contains(&[4, 32, 41, 81]));
+
     flash[END - 1] = 0x42;
     let mut m = boot(&bin, &flash);
     palette(&mut m, 0, Some(23));

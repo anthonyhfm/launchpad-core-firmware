@@ -2,7 +2,6 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use super::hw;
 
@@ -51,77 +50,88 @@ const RED_MAP: [u8; 81] = [
     0x30,
 ];
 
-fn apply_led_brightness(value: u8, brightness: u8) -> u8 {
-    let value = value.min(0x3f);
-    if value == 0 {
-        return 0;
+// Keep the brightness curve in flash, outside the per-LED critical section.
+static BRIGHTNESS: [[u8; 64]; 8] = {
+    let mut table = [[0; 64]; 8];
+    let mut level = 0;
+    while level < 8 {
+        let scale = 63 * (level + 5) * (level + 5) - 144;
+        let mut value = 1;
+        while value < 64 {
+            table[level][value] = (1 + (value - 1) * scale / (62 * 144)) as u8;
+            value += 1;
+        }
+        level += 1;
     }
+    table
+};
 
-    let x = brightness.min(7) as u32;
-    ((((value as u32 - 1) * (63 * (x + 5) * (x + 5) - 144)) / (62 * 144)) + 1) as u8
-}
+// TIM2 owns the scan state. Main only accesses it with interrupts masked.
+// In particular, the IRQ never borrows the Surface used by the app.
+static mut SCAN: Scan = Scan {
+    leds: [0; NLED],
+    switch_scan: [0; NCOLS * NSWBYTES],
+    tx: [0xff; SHIFT_BYTES],
+    col: 0,
+    col_group: 0,
+    col_order: 0,
+    bit: 0,
+    phase: 0,
+};
 
-static SURFACE: AtomicPtr<Surface> = AtomicPtr::new(ptr::null_mut());
-static ISR_READY: AtomicBool = AtomicBool::new(false);
-
-pub struct Surface {
+struct Scan {
     leds: [u8; NLED],
-    raw_leds: [u8; NLED],
-    switches: [u8; NSW],
-    press_count: [u8; NSW],
-    release_count: [u8; NSW],
     switch_scan: [u8; NCOLS * NSWBYTES],
-    events: [SurfaceEvent; EVENT_QUEUE_LEN],
-    event_head: u8,
-    event_tail: u8,
     tx: [u8; SHIFT_BYTES],
-    rx: [u8; SHIFT_BYTES],
     col: u8,
     col_group: u8,
     col_order: u8,
     bit: u8,
     phase: u8,
+}
+
+fn with_scan<R>(f: impl FnOnce(&mut Scan) -> R) -> R {
+    cortex_m::interrupt::free(|_| unsafe { f(&mut *core::ptr::addr_of_mut!(SCAN)) })
+}
+
+pub struct Surface {
+    raw_leds: [u8; NLED],
+    switches: [u8; NSWBITS / 8],
+    debounce_count: [u8; NSWBITS],
+    events: [SurfaceEvent; EVENT_QUEUE_LEN],
+    event_head: u8,
+    event_tail: u8,
     brightness: u8,
 }
 
 impl Surface {
     pub const fn new() -> Self {
         Self {
-            leds: [0; NLED],
             raw_leds: [0; NLED],
-            switches: [0; NSW],
-            press_count: [0; NSW],
-            release_count: [0; NSW],
-            switch_scan: [0; NCOLS * NSWBYTES],
+            switches: [0; NSWBITS / 8],
+            debounce_count: [0; NSWBITS],
             events: [SurfaceEvent::Release { index: 0 }; EVENT_QUEUE_LEN],
             event_head: 0,
             event_tail: 0,
-            tx: [0xff; SHIFT_BYTES],
-            rx: [0xff; SHIFT_BYTES],
-            col: 0,
-            col_group: 0,
-            col_order: 0,
-            bit: 0,
-            phase: 0,
             brightness: 7,
         }
     }
 
     pub fn init(&mut self) {
         init_pins_and_spi();
-        self.blank();
-        self.deselect_cols();
+        with_scan(|scan| scan.blank());
     }
 
     pub fn start_scan(&mut self) {
-        SURFACE.store(self as *mut Surface, Ordering::Release);
-        ISR_READY.store(true, Ordering::Release);
-
         hw::pac::RCC.apb1enr().modify(|w| w.set_tim2en(true));
         hw::pac::TIM2.cr1().write(|w| w.set_cen(false));
         hw::pac::TIM2.psc().write(|w| *w = 24 - 1);
-        hw::pac::TIM2.arr().write(|w| *w = hw::pac::timer::regs::ArrCore(BLANK_TICKS as u32));
-        hw::pac::TIM2.cnt().write(|w| *w = hw::pac::timer::regs::CntCore(0));
+        hw::pac::TIM2
+            .arr()
+            .write(|w| *w = hw::pac::timer::regs::ArrCore(BLANK_TICKS as u32));
+        hw::pac::TIM2
+            .cnt()
+            .write(|w| *w = hw::pac::timer::regs::CntCore(0));
         hw::pac::TIM2.egr().write(|w| w.set_ug(true));
         hw::pac::TIM2.sr().write(|w| w.set_uif(false));
         hw::pac::TIM2.dier().write(|w| w.set_uie(true));
@@ -132,14 +142,22 @@ impl Surface {
         hw::pac::TIM2.cr1().modify(|w| w.set_cen(true));
     }
 
+    #[inline(always)]
     pub fn set_rgb_led(&mut self, index: u8, r: u8, g: u8, _b: u8) {
-        let key = index_to_key(index);
-        if key >= RED_MAP.len() {
+        let Some(&[red, green]) = LED_MAP.get(index as usize) else {
+            return;
+        };
+        if red == u8::MAX {
             return;
         }
-
-        cortex_m::interrupt::free(|_| {
-            self.set_key_rgb(key, r, g);
+        let scale = &BRIGHTNESS[self.brightness as usize];
+        let r = r.min(0x3f);
+        let g = g.min(0x3f);
+        self.raw_leds[red as usize] = r;
+        self.raw_leds[green as usize] = g;
+        with_scan(|scan| {
+            scan.leds[red as usize] = scale[r as usize];
+            scan.leds[green as usize] = scale[g as usize];
         });
     }
 
@@ -156,9 +174,12 @@ impl Surface {
     }
 
     pub fn set_brightness(&mut self, brightness: u8) {
-        cortex_m::interrupt::free(|_| {
-            self.brightness = brightness.min(7);
-            self.rebuild_scaled_leds();
+        self.brightness = brightness.min(7);
+        let scale = &BRIGHTNESS[self.brightness as usize];
+        with_scan(|scan| {
+            for (led, &raw) in scan.leds.iter_mut().zip(&self.raw_leds) {
+                *led = scale[raw as usize];
+            }
         });
     }
 
@@ -180,6 +201,53 @@ impl Surface {
         self.debounce_switches();
     }
 
+    fn debounce_switches(&mut self) {
+        let snapshot = with_scan(|scan| scan.switch_scan);
+        for (byte, scan) in snapshot.into_iter().enumerate() {
+            let changed = scan ^ self.switches[byte];
+            let base = byte * 8;
+            // Each switch can only be debouncing one edge at a time.
+            if changed == 0 {
+                self.debounce_count[base..base + 8].fill(0);
+                continue;
+            }
+            for lane in 0..8 {
+                let bit = base + lane;
+                let key = SWITCH_MAP[bit] as usize;
+                let mask = 0x80 >> lane;
+                if changed & mask == 0 || key >= NSW {
+                    self.debounce_count[bit] = 0;
+                    continue;
+                }
+                let pressed = scan & mask != 0;
+                self.debounce_count[bit] += 1;
+                let threshold = if pressed { 3 } else { 40 };
+                if self.debounce_count[bit] >= threshold {
+                    self.debounce_count[bit] = 0;
+                    self.switches[byte] ^= mask;
+                    let index = key_to_index(key);
+                    self.push_event(if pressed {
+                        SurfaceEvent::Press { index, value: 127 }
+                    } else {
+                        SurfaceEvent::Release { index }
+                    });
+                }
+            }
+        }
+    }
+
+    fn push_event(&mut self, event: SurfaceEvent) {
+        let next = (self.event_head + 1) % EVENT_QUEUE_LEN as u8;
+        if next == self.event_tail {
+            return;
+        }
+
+        self.events[self.event_head as usize] = event;
+        self.event_head = next;
+    }
+}
+
+impl Scan {
     fn isr_step(&mut self) -> u16 {
         match self.phase {
             0 => {
@@ -189,7 +257,7 @@ impl Surface {
                 SHIFT_TICKS
             }
             1 => {
-                spi_transfer(&self.tx, &mut self.rx);
+                spi_transfer(&self.tx);
                 self.phase = 2;
                 SHIFT_TICKS
             }
@@ -223,17 +291,13 @@ impl Surface {
     }
 
     fn prepare_shift_payload(&mut self) {
-        self.tx.fill(0xff);
         let base = self.col as usize * NLEDBITS;
-        let mask = 1u8 << BIT_ORDER[self.bit as usize];
-        for byte in 0..LED_BYTES_PER_COL {
-            let mut bits = 0u8;
-            for lane in 0..8 {
-                if self.leds[base + byte * 8 + lane] & mask != 0 {
-                    bits |= 1 << lane;
-                }
-            }
-            self.tx[byte] = !bits;
+        let bit = BIT_ORDER[self.bit as usize];
+        let lanes = self.leds[base..base + NLEDBITS].chunks_exact(8);
+        for (byte, leds) in self.tx.iter_mut().zip(lanes) {
+            let lo = pack_lanes(leds[..4].try_into().unwrap(), bit);
+            let hi = pack_lanes(leds[4..].try_into().unwrap(), bit);
+            *byte = !(lo | (hi << 4));
         }
     }
 
@@ -275,69 +339,6 @@ impl Surface {
             _ => hw::pac::GPIOB.bsrr().write(|w| w.set_br(2, true)),
         }
     }
-
-    fn debounce_switches(&mut self) {
-        for bit in 0..NSWBITS {
-            let key = SWITCH_MAP[bit] as usize;
-            if key >= NSW {
-                continue;
-            }
-
-            let byte = self.switch_scan[bit / 8];
-            let pressed = byte & (0x80 >> (bit % 8)) != 0;
-            if pressed {
-                self.release_count[key] = 0;
-                if self.switches[key] == 0 {
-                    self.press_count[key] = self.press_count[key].saturating_add(1);
-                    if self.press_count[key] >= 3 {
-                        self.switches[key] = 1;
-                        self.press_count[key] = 0;
-                        self.push_event(SurfaceEvent::Press {
-                            index: key_to_index(key),
-                            value: 127,
-                        });
-                    }
-                }
-            } else {
-                self.press_count[key] = 0;
-                if self.switches[key] != 0 {
-                    self.release_count[key] = self.release_count[key].saturating_add(1);
-                    if self.release_count[key] >= 40 {
-                        self.switches[key] = 0;
-                        self.release_count[key] = 0;
-                        self.push_event(SurfaceEvent::Release {
-                            index: key_to_index(key),
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    fn push_event(&mut self, event: SurfaceEvent) {
-        let next = (self.event_head + 1) % EVENT_QUEUE_LEN as u8;
-        if next == self.event_tail {
-            return;
-        }
-
-        self.events[self.event_head as usize] = event;
-        self.event_head = next;
-    }
-
-    fn set_key_rgb(&mut self, key: usize, r: u8, g: u8) {
-        let r_idx = RED_MAP[key] as usize;
-        let g_idx = GRN_MAP[key] as usize;
-        self.raw_leds[r_idx] = r.min(0x3f);
-        self.raw_leds[g_idx] = g.min(0x3f);
-        self.leds[r_idx] = apply_led_brightness(r, self.brightness);
-        self.leds[g_idx] = apply_led_brightness(g, self.brightness);
-    }
-
-    fn rebuild_scaled_leds(&mut self) {
-        for index in 0..NLED {
-            self.leds[index] = apply_led_brightness(self.raw_leds[index], self.brightness);
-        }
-    }
 }
 
 #[derive(Copy, Clone)]
@@ -346,7 +347,15 @@ pub enum SurfaceEvent {
     Release { index: u8 },
 }
 
-fn key_to_index(key: usize) -> u8 {
+// Gather one PWM bit from each of four LEDs into the low nibble.
+// The multiplier places the four isolated bits at positions 24..=27.
+#[inline]
+fn pack_lanes(leds: [u8; 4], bit: usize) -> u8 {
+    let lanes = (u32::from_le_bytes(leds) >> bit) & 0x0101_0101;
+    (lanes.wrapping_mul(0x0102_0408) >> 24) as u8
+}
+
+const fn key_to_index(key: usize) -> u8 {
     if key < 72 {
         let row = key / 9;
         let col = key % 9;
@@ -357,14 +366,15 @@ fn key_to_index(key: usize) -> u8 {
     }
 }
 
-fn index_to_key(index: u8) -> usize {
-    match index {
-        11..=89 if index % 10 != 0 => (8 - index as usize / 10) * 9 + (index as usize % 10 - 1),
-        91..=98 => 72 + (index - 91) as usize,
-        99 => 80,
-        _ => RED_MAP.len(),
+static LED_MAP: [[u8; 2]; 100] = {
+    let mut map = [[u8::MAX; 2]; 100];
+    let mut key = 0;
+    while key < RED_MAP.len() {
+        map[key_to_index(key) as usize] = [RED_MAP[key], GRN_MAP[key]];
+        key += 1;
     }
-}
+    map
+};
 
 fn init_pins_and_spi() {
     hw::init_gpio_clocks();
@@ -405,14 +415,15 @@ fn spi1_transfer(tx: &[u8; NSWBYTES], rx: &mut [u8; NSWBYTES]) {
     while hw::pac::SPI1.sr().read().bsy() {}
 }
 
-fn spi_transfer(tx: &[u8; SHIFT_BYTES], rx: &mut [u8; SHIFT_BYTES]) {
-    for (index, &byte) in tx.iter().enumerate() {
+fn spi_transfer(tx: &[u8; SHIFT_BYTES]) {
+    for &byte in tx {
         while !hw::pac::SPI2.sr().read().txe() {}
         unsafe {
             ptr::write_volatile(hw::pac::SPI2.dr().as_ptr() as *mut u8, byte);
         }
         while !hw::pac::SPI2.sr().read().rxne() {}
-        rx[index] = unsafe { ptr::read_volatile(hw::pac::SPI2.dr().as_ptr() as *const u8) };
+        // Drain RXNE. Switches are sampled separately on SPI1.
+        unsafe { ptr::read_volatile(hw::pac::SPI2.dr().as_ptr() as *const u8) };
     }
 
     while hw::pac::SPI2.sr().read().bsy() {}
@@ -424,19 +435,13 @@ pub extern "C" fn tim2_handler() {
         return;
     }
 
-    let ticks = if ISR_READY.load(Ordering::Acquire) {
-        let ptr = SURFACE.load(Ordering::Acquire);
-        if ptr.is_null() {
-            BLANK_TICKS
-        } else {
-            unsafe { (&mut *ptr).isr_step() }
-        }
-    } else {
-        BLANK_TICKS
-    };
-
+    let ticks = unsafe { (&mut *core::ptr::addr_of_mut!(SCAN)).isr_step() };
     let ticks = ticks.max(2) as u32;
-    hw::pac::TIM2.arr().write(|w| *w = hw::pac::timer::regs::ArrCore(ticks));
-    hw::pac::TIM2.cnt().write(|w| *w = hw::pac::timer::regs::CntCore(0));
+    hw::pac::TIM2
+        .arr()
+        .write(|w| *w = hw::pac::timer::regs::ArrCore(ticks));
+    hw::pac::TIM2
+        .cnt()
+        .write(|w| *w = hw::pac::timer::regs::CntCore(0));
     hw::pac::TIM2.sr().write(|w| w.set_uif(false));
 }
