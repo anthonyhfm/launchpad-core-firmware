@@ -163,9 +163,22 @@ impl NoteApp {
         self.editing = editing;
     }
 
+    #[cfg(feature = "launchpad-pro")]
+    fn draw_mode_led(&self) {
+        // Match the selected instrument in Setup.
+        let color = if self.chord_mode {
+            0xff8000
+        } else if self.scale_only {
+            0xff0080
+        } else {
+            0x0080ff
+        };
+        led::set_raw(99, color);
+    }
+
     fn draw(&mut self) {
         #[cfg(feature = "launchpad-pro")]
-        led::set_raw(99, 0x00ffff);
+        self.draw_mode_led();
         if self.editing {
             self.draw_menu();
             return;
@@ -183,6 +196,8 @@ impl NoteApp {
 
     fn toggle_scale(&mut self) {
         self.scale_only = !self.scale_only;
+        #[cfg(feature = "launchpad-pro")]
+        self.draw_mode_led();
         #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
         {
             self.requested = Some(if self.scale_only {
