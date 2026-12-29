@@ -31,6 +31,38 @@ const fn mode_pad(position: usize) -> u8 {
     (11 + position / MODE_COLUMNS * 10 + position % MODE_COLUMNS) as u8
 }
 
+#[cfg(corefs)]
+const CUSTOM_COUNT: usize = 4 * MODE_COLUMNS - MODES.len();
+
+#[cfg(corefs)]
+struct CustomModes {
+    first: u8,
+    colors: [u32; CUSTOM_COUNT],
+    more: bool,
+}
+
+#[cfg(corefs)]
+impl CustomModes {
+    fn show(&mut self, first: u8) {
+        self.first = first;
+        self.more = crate::app::apps::colors(first, &mut self.colors);
+    }
+
+    fn draw(&self, mode: AppId) {
+        for (i, &color) in self.colors.iter().enumerate() {
+            let selected = mode == AppId::Custom(self.first + i as u8);
+            let idle = (color >> 2) & 0x3f3f3f;
+            led::set(
+                mode_pad(MODES.len() + i),
+                if selected || idle == 0 { color } else { idle },
+            );
+        }
+        // Only light navigation when the free positions actually overflow.
+        led::set(35, if self.first > 0 { 0x2030ff } else { 0 });
+        led::set(38, if self.more { 0x2030ff } else { 0 });
+    }
+}
+
 const PALETTE_RAINBOW_BUTTON: u8 = 25;
 const CUSTOM_PALETTE_START: u8 = 26;
 const SYSTEM_PALETTE_START: u8 = 15;
@@ -38,6 +70,8 @@ const SYSTEM_PALETTE_START: u8 = 15;
 const TITLE: Text = Text::cf_title([0b101, 0b101, 0b111, 0b101], 0xff0000, 0xffcccc);
 
 pub struct InitPage {
+    #[cfg(corefs)]
+    custom: CustomModes,
     current_mode: AppId,
     selected_mode: Option<AppId>,
     requested_app_switch: Option<AppId>,
@@ -50,6 +84,12 @@ pub struct InitPage {
 impl InitPage {
     pub const fn new() -> Self {
         Self {
+            #[cfg(corefs)]
+            custom: CustomModes {
+                first: 0,
+                colors: [0; CUSTOM_COUNT],
+                more: false,
+            },
             current_mode: AppId::Performance,
             selected_mode: None,
             requested_app_switch: None,
@@ -79,7 +119,27 @@ impl InitPage {
         self.selected_mode.unwrap_or(self.current_mode)
     }
 
-    fn mode_for_button(index: u8) -> Option<AppId> {
+    #[cfg(corefs)]
+    pub(super) fn apps_changed(&mut self, visible: bool) {
+        if matches!(self.current_mode, AppId::Custom(_)) {
+            self.current_mode = AppId::Performance;
+        }
+        if matches!(self.selected_mode, Some(AppId::Custom(_))) {
+            self.selected_mode = None;
+        }
+        if visible {
+            self.custom.show(0);
+            self.draw_mode_selector();
+        }
+    }
+
+    fn mode_for_button(&self, index: u8) -> Option<AppId> {
+        #[cfg(corefs)]
+        for (i, &color) in self.custom.colors.iter().enumerate() {
+            if color != 0 && mode_pad(MODES.len() + i) == index {
+                return Some(AppId::Custom(self.custom.first + i as u8));
+            }
+        }
         MODES
             .iter()
             .enumerate()
@@ -99,6 +159,8 @@ impl InitPage {
                 0
             },
         );
+        #[cfg(corefs)]
+        self.custom.draw(mode);
         for (position, &(app, selected, idle)) in MODES.iter().enumerate() {
             led::set(
                 mode_pad(position),
@@ -178,6 +240,14 @@ impl Page for InitPage {
     fn on_enter(&mut self) {
         led::set_raw(89, 0x550000);
 
+        #[cfg(corefs)]
+        {
+            let first = match self.active_mode() {
+                AppId::Custom(i) => i - i % CUSTOM_COUNT as u8,
+                _ => 0,
+            };
+            self.custom.show(first);
+        }
         TITLE.draw();
         led::set(57, 0x100000);
         self.draw_mode_selector();
@@ -189,8 +259,20 @@ impl Page for InitPage {
             return;
         }
 
-        if let Some(mode) = Self::mode_for_button(event.index) {
+        if let Some(mode) = self.mode_for_button(event.index) {
             self.selected_mode = Some(mode);
+            self.draw_mode_selector();
+            return;
+        }
+
+        #[cfg(corefs)]
+        if (event.index == 35 && self.custom.first > 0) || (event.index == 38 && self.custom.more) {
+            let first = if event.index == 35 {
+                self.custom.first - CUSTOM_COUNT as u8
+            } else {
+                self.custom.first + CUSTOM_COUNT as u8
+            };
+            self.custom.show(first);
             self.draw_mode_selector();
             return;
         }

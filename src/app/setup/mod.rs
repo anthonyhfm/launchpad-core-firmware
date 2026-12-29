@@ -127,6 +127,12 @@ impl SetupApp {
         self.init_page.set_current_mode(app);
     }
 
+    #[cfg(corefs)]
+    pub fn apps_changed(&mut self, visible: bool) {
+        self.init_page
+            .apps_changed(visible && self.page == PageId::Init);
+    }
+
     pub fn finish_setup(&mut self) -> Option<AppId> {
         led::clear();
         settings::save();

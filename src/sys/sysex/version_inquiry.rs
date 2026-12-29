@@ -11,13 +11,15 @@ pub const CAP_M0_STATUS: u16 = 1 << 2;
 // remaining capability bits retain their published wire positions.
 pub const CAP_M0_STATS: u16 = 1 << 4;
 
+pub const CAP_APPS: u16 = if cfg!(corefs) { 1 << 5 } else { 0 };
+
 const CAPABILITY_QUERY: [u8; 9] = [0xf0, 0x00, 0x20, 0x29, 0x02, 0x7f, 0x02, 0x01, 0xf7];
 
 #[cfg(feature = "launchpad-pro-mk3")]
-const BUILD_CAPABILITIES: u16 = CAP_PALETTE | CAP_FASTLED | CAP_M0_STATUS | CAP_M0_STATS;
+const BUILD_CAPABILITIES: u16 = CAP_PALETTE | CAP_FASTLED | CAP_M0_STATUS | CAP_M0_STATS | CAP_APPS;
 
 #[cfg(not(feature = "launchpad-pro-mk3"))]
-const BUILD_CAPABILITIES: u16 = CAP_PALETTE | CAP_FASTLED;
+const BUILD_CAPABILITIES: u16 = CAP_PALETTE | CAP_FASTLED | CAP_APPS;
 
 const fn parse_u8(s: &str) -> u8 {
     let bytes = s.as_bytes();
@@ -152,13 +154,13 @@ mod tests {
     fn pro_mk3_advertises_all_supported_capabilities() {
         assert_eq!(
             BUILD_CAPABILITIES,
-            CAP_PALETTE | CAP_FASTLED | CAP_M0_STATUS | CAP_M0_STATS
+            CAP_PALETTE | CAP_FASTLED | CAP_M0_STATUS | CAP_M0_STATS | CAP_APPS
         );
     }
 
     #[cfg(not(feature = "launchpad-pro-mk3"))]
     #[test]
     fn non_pro_mk3_builds_advertise_only_common_capabilities() {
-        assert_eq!(BUILD_CAPABILITIES, CAP_PALETTE | CAP_FASTLED);
+        assert_eq!(BUILD_CAPABILITIES, CAP_PALETTE | CAP_FASTLED | CAP_APPS);
     }
 }

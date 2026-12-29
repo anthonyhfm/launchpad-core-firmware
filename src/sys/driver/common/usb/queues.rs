@@ -250,6 +250,8 @@ pub struct UsbQueues {
     pub midi_tx: Ring<UsbMidiPacket, MIDI_TX_QUEUE_SIZE>,
     raw_rx: Ring<UsbMidiPacket, { 16 * USB_EVENTS_PER_PACKET + 1 }>,
     reset_pending: bool,
+    #[cfg(corefs)]
+    pub session: u32,
 }
 
 #[cfg(feature = "pma-raw-rx")]
@@ -259,6 +261,8 @@ impl UsbQueues {
             midi_tx: Ring::new(UsbMidiPacket::empty()),
             raw_rx: Ring::new(UsbMidiPacket::empty()),
             reset_pending: false,
+            #[cfg(corefs)]
+            session: 0,
         }
     }
 
@@ -272,6 +276,10 @@ impl UsbQueues {
         // The app may still be reading a completed frame. Only thread mode
         // may touch the parser, before consuming the next session's data.
         self.reset_pending = true;
+        #[cfg(corefs)]
+        {
+            self.session = self.session.wrapping_add(1);
+        }
     }
 
     pub fn rx_ready(&self) -> bool {

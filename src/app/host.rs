@@ -24,6 +24,8 @@ const SETUP_BUTTON_INDEX: u8 = 0;
 pub struct AppHost {
     pub current: AppId,
     previous_app: AppId,
+    #[cfg(corefs)]
+    apps: super::apps::Apps,
     boot: BootApp,
     setup: SetupApp,
     performance: PerformanceApp,
@@ -47,6 +49,8 @@ impl AppHost {
     pub const fn new(current: AppId) -> Self {
         Self {
             current,
+            #[cfg(corefs)]
+            apps: super::apps::Apps::new(),
             boot: BootApp::new(),
             setup: SetupApp::new(),
             performance: PerformanceApp::new(),
@@ -75,6 +79,8 @@ impl AppHost {
             AppId::Note | AppId::Scale | AppId::Chord => &mut self.note,
             #[cfg(feature = "launchpad-x")]
             AppId::Chord => &mut self.daw.note,
+            #[cfg(corefs)]
+            AppId::Custom(_) => &mut self.apps,
             AppId::Boot => &mut self.boot,
             AppId::Setup => &mut self.setup,
             AppId::Performance => &mut self.performance,
@@ -221,7 +227,7 @@ impl AppHost {
         self.apply_requested_app_switch();
     }
 
-    /// Run one normal tick, then process at most one Components request.
+    /// Run one normal tick, then process at most one storage request.
     /// The flash driver can borrow the same tick during long erases. Advance
     /// the main ticker too so completed ticks are not replayed after commit.
     #[cfg(feature = "components")]
@@ -243,7 +249,7 @@ impl AppHost {
         }
     }
 
-    /// Return true after a Components transaction.
+    /// Return true after a file or Components transaction.
     #[inline(never)]
     pub fn receive_sysex(
         &mut self,
@@ -252,6 +258,20 @@ impl AppHost {
         #[cfg(feature = "components")] tick: &mut impl FnMut(&mut Self),
         #[cfg(feature = "components")] ticker: &mut embassy_time::Ticker,
     ) -> bool {
+        #[cfg(corefs)]
+        if port == MidiPort::Midi
+            && let Some(changed) = self.apps.receive(data)
+        {
+            if changed {
+                // A removal or replacement can move a different app under the
+                // same pad. Require a new selection before starting it.
+                if matches!(self.previous_app, AppId::Custom(_)) {
+                    self.previous_app = AppId::Performance;
+                }
+                self.setup.apps_changed(self.current == AppId::Setup);
+            }
+            return true;
+        }
         if port == MidiPort::Daw
             && (sysex::device_inquiry::execute(self.current, port, data)
                 || sysex::version_inquiry::execute(self.current, port, data))
@@ -319,6 +339,8 @@ impl AppHost {
         #[cfg(not(feature = "no-setup-btn"))]
         self.tick_setup_button();
 
+        #[cfg(corefs)]
+        self.apps.service.expire();
         led::tick();
         self.active_app_mut().on_tick();
         self.apply_requested_app_switch();
@@ -366,6 +388,15 @@ impl AppHost {
         let selected = self.setup.finish_setup();
         let pending = self.pending_host_switch.take();
         let app = selected.or(pending).unwrap_or(self.previous_app);
+        #[cfg(corefs)]
+        if let AppId::Custom(index) = app
+            && self.apps.load(index).is_err()
+        {
+            self.previous_app = AppId::Performance;
+            self.setup.set_current_mode(self.previous_app);
+            self.setup.on_enter();
+            return;
+        }
         self.switch(app);
     }
 

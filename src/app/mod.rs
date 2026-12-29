@@ -2,6 +2,8 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
 pub mod apptrait;
+#[cfg(corefs)]
+mod apps;
 pub mod boot;
 #[cfg(feature = "components")]
 mod components;
@@ -35,4 +37,6 @@ pub enum AppId {
     Chord,
     Daw,
     PaletteEditor,
+    #[cfg(corefs)]
+    Custom(u8),
 }
