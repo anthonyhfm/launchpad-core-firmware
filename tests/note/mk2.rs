@@ -162,7 +162,6 @@ fn scrolling_loops_stops_and_restores_latest_feedback() {
     assert_eq!(DAW.take(), [[240, 0, 32, 41, 2, 24, 21, 247]]);
     assert_eq!(color(11), 45);
 }
-#[cfg(feature = "mk2-live-config")]
 #[test]
 fn mixer_config_is_live_only() {
     let mut s = app::setup::SetupApp::new();

@@ -6,8 +6,11 @@ use crate::storage::{Error, Result};
 use embassy_stm32::{Peri, peripherals};
 use stm32_metapac::FLASH;
 
+#[cfg(feature = "launchpad-pro")]
 pub(crate) const START: u32 = 0x0801_bc00;
-pub(crate) const END: u32 = 0x0801_fc00;
+#[cfg(feature = "launchpad-mk2")]
+pub(crate) const START: u32 = 0x0801_c000;
+pub(crate) const END: u32 = START + 16 * 1024;
 pub(crate) const PAGE: u32 = 1024;
 
 pub(crate) struct Flash {

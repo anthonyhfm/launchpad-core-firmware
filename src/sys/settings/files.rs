@@ -32,7 +32,7 @@ pub(crate) const CATALOG_BYTES: usize = {
 
 const fn length(group: usize) -> usize {
     match group {
-        0 => 3,
+        0 => 3 + 2 * cfg!(feature = "launchpad-mk2") as usize,
         1 => 2 + cfg!(feature = "pad-trigger-threshold") as usize,
         2 => 2,
         _ => 384,
@@ -45,8 +45,10 @@ fn encode<'a>(s: &Settings, group: usize, buf: &'a mut [u8; MAX]) -> Option<&'a 
     let data = &mut buf[2..n];
     let default = match group {
         0 => {
-            data.copy_from_slice(&[s.brightness, s.palette, s.mirror_enabled]);
-            data == [7, 0, 0]
+            data[..3].copy_from_slice(&[s.brightness, s.palette, s.mirror_enabled]);
+            #[cfg(feature = "launchpad-mk2")]
+            data[3..].copy_from_slice(&s.user_channels);
+            data[0] == 7 && data[1..].iter().all(|&b| b == 0)
         }
         1 => {
             data[..2].copy_from_slice(&[s.velocity_enabled, s.velocity_curve]);
@@ -95,6 +97,10 @@ fn decode(s: &mut Settings, group: usize, buf: &[u8]) -> Result<()> {
             s.brightness = data[0];
             s.palette = data[1];
             s.mirror_enabled = data[2];
+            #[cfg(feature = "launchpad-mk2")]
+            {
+                s.user_channels = [data[3], data[4]];
+            }
         }
         1 => {
             s.velocity_enabled = data[0];

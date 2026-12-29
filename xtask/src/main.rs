@@ -2,6 +2,8 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 // Copyright (C) 2026 ZephyrCodesStuff
 
+mod mk2;
+
 use std::env;
 use std::error::Error;
 use std::fmt::Write as _;
@@ -137,7 +139,7 @@ fn device_cfg(name: &str) -> Option<DeviceCfg> {
         "mk2" => Some(DeviceCfg {
             device: "mk2",
             model_name: "Launchpad MK2",
-            feature: "launchpad-mk2,mk2-live-config",
+            feature: "launchpad-mk2",
             target_triple: "thumbv7m-none-eabi",
             identity_family: [0x69, 0x00],
             syx_product: "/mk2",
@@ -566,7 +568,7 @@ fn package(
 ) -> Result<(), Box<dyn Error>> {
     let cfg = device_cfg(device)
         .ok_or("device must be one of: lppmk3, lpx, mini, lpp, mk2, lps, minimk1")?;
-    let release = release || cfg.device == "mk2" || cfg.device == "minimk1";
+    let release = release || matches!(cfg.device, "mk2" | "minimk1");
     let env_version = env::var("FW_VERSION").ok();
     let version = version
         .or(env_version.as_deref())
@@ -606,6 +608,9 @@ fn package(
         .join(format!("{}.syx", cfg.artifact_stem));
 
     let objcopy_bin = find_objcopy()?;
+    if cfg.device == "mk2" {
+        return mk2::package(repo, &cfg, version, &elf, &objcopy_bin);
+    }
     let elf_arg = elf.display().to_string();
     let bin_arg = bin.display().to_string();
     if let Some(pad_to) = cfg.objcopy_pad_to {
@@ -689,6 +694,22 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mk2_default_and_all_use_the_two_image_build() {
+        assert_eq!(
+            ALL_DEVICES
+                .iter()
+                .filter(|d| d.starts_with("mk2"))
+                .copied()
+                .collect::<Vec<_>>(),
+            ["mk2"]
+        );
+        let cfg = device_cfg("mk2").unwrap();
+        assert_eq!(cfg.device, "mk2");
+        assert_eq!(cfg.feature, "launchpad-mk2");
+        assert_eq!(cfg.artifact_stem, "core-launchpad-mk2");
+    }
 
     #[test]
     fn sha256_matches_empty_input() {

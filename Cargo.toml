@@ -112,9 +112,9 @@ launchpad-mini-mk3 = [
   "cortex-m/critical-section-single-core",
 ]
 
-mk2-live-config = ["launchpad-mk2"]
 launchpad-mk2 = [
   "pma-raw-rx",
+  "app-config",
   "compact-note",
   "no-setup-btn",
   "rgb-color",

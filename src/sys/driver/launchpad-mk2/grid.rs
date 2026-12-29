@@ -70,7 +70,7 @@ impl Grid {
             shift_rx: [0xff; SHIFT_BYTES_PER_SCAN],
             button_raw: [0; RAW_BUTTON_BYTES],
         };
-        this.blank_assert();
+        Self::blank_assert();
         this.deselect_all_groups();
         this
     }
@@ -100,7 +100,7 @@ impl Grid {
     }
 
     pub fn blank_phase(&mut self) {
-        self.blank_assert();
+        Self::blank_assert();
 
         self.button_capture_pending = is_button_capture_slot(self.selected_bit);
         if self.button_capture_pending {
@@ -156,7 +156,7 @@ impl Grid {
         self.selected_group = GROUP_ORDER[self.group_bank as usize][self.group_phase as usize];
     }
 
-    fn blank_assert(&self) {
+    pub(super) fn blank_assert() {
         unsafe {
             write_reg(GPIOA_BSRR, 1 << 4);
         }

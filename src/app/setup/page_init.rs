@@ -90,7 +90,7 @@ impl InitPage {
     #[inline(never)]
     fn draw_mode_selector(&self) {
         let mode = self.active_mode();
-        #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
+        #[cfg(feature = "app-config")]
         led::set_raw(
             super::SHIFT,
             if super::page_config::ConfigPage::available(mode) {

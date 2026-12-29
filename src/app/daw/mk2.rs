@@ -8,7 +8,6 @@ use crate::utils::layout::dr_to_xy;
 #[inline(never)]
 pub(in crate::app) fn channel(layout: u8) -> u8 {
     let user = (layout == 2) as usize;
-    #[cfg(feature = "mk2-live-config")]
     if let v @ 1..=15 = super::settings::with(|s| s.user_channels[user]) {
         return v;
     }

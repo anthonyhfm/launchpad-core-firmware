@@ -21,6 +21,7 @@ fn main() {
         "LAUNCHPAD_MINI_MK3",
         "LAUNCHPAD_PRO_MK3",
         "LAUNCHPAD_PRO",
+        "LAUNCHPAD_MK2",
     ]
     .iter()
     .any(|name| env::var_os(format!("CARGO_FEATURE_{name}")).is_some())
@@ -50,14 +51,15 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=-Tversion.x");
         println!("cargo:rustc-link-arg-bins=-Tlink.x");
     } else if env::var_os("CARGO_FEATURE_LAUNCHPAD_MK2").is_some() {
-        fs::copy("src/sys/driver/launchpad-mk2/memory.x", out.join("memory.x")).unwrap();
-        fs::copy("src/sys/driver/launchpad-mk2/version.x", out.join("version.x")).unwrap();
+        let dir = "src/sys/driver/launchpad-mk2";
+        for file in ["memory.x", "version.x", "mk2.x"] {
+            fs::copy(format!("{dir}/{file}"), out.join(file)).unwrap();
+            println!("cargo:rerun-if-changed={dir}/{file}");
+        }
         println!("cargo:rustc-link-search={}", out.display());
-        println!("cargo:rerun-if-changed=src/sys/driver/launchpad-mk2/memory.x");
-        println!("cargo:rerun-if-changed=src/sys/driver/launchpad-mk2/version.x");
         println!("cargo:rustc-link-arg-bins=--nmagic");
         println!("cargo:rustc-link-arg-bins=-Tversion.x");
-        println!("cargo:rustc-link-arg-bins=-Tlink.x");
+        println!("cargo:rustc-link-arg-bins=-Tmk2.x");
     } else if env::var_os("CARGO_FEATURE_LAUNCHPAD_PRO").is_some() {
         fs::copy("src/sys/driver/launchpad-pro/memory.x", out.join("memory.x")).unwrap();
         fs::copy("src/sys/driver/launchpad-pro/version.x", out.join("version.x")).unwrap();

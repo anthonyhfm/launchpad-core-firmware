@@ -32,7 +32,10 @@ pub struct Entry<'a> {
 }
 
 #[cfg(corefs)]
-#[cfg_attr(feature = "launchpad-pro", path = "internal.rs")]
+#[cfg_attr(
+    any(feature = "launchpad-pro", feature = "launchpad-mk2"),
+    path = "internal.rs"
+)]
 mod block;
 #[cfg(corefs)]
 mod fs;

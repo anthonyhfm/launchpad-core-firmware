@@ -16,14 +16,14 @@ CoreFW is a full reimplementation of the firmware for the Novation Launchpad dev
 
 Visit [fw.anthonyhfm.dev](https://fw.anthonyhfm.dev) for a step-by-step installation guide that walks you through flashing CoreFW onto your Launchpad.
 
-Alternatively, download the `.syx` file from the [releases page](../../releases) and flash it manually via the bootloader's MIDI port.
+Alternatively, download the firmware from the [releases page](../../releases) and flash it manually via the bootloader's MIDI port. **Launchpad MK2 requires two files from the same release.** Follow the [MK2 installation order](#flashing-the-firmware-manually).
 
 ## Features
 
 - Performance optimizations for lightshow use
   - ARM Assembly intrinsics to process inputs and lights in parallel
   - Asynchronous MIDI processing
-- coreFS storage for settings and palettes on X, Mini MK3, Pro MK3 and the original Pro (experimental)
+- coreFS storage for settings and palettes on X, Mini MK3, Pro MK3, the original Pro and MK2 (experimental on Pro and MK2)
 - [Roadrunner](https://github.com/anthonyhfm/lppmk3-roadrunner) support on the Launchpad Pro Mk3 (high-speed LED system)
 - DAW integration: Session control on all targets, model-specific page navigation and native faders
 - Multiple built-in color palettes
@@ -31,7 +31,7 @@ Alternatively, download the `.syx` file from the [releases page](../../releases)
   - Mat1jaczyyy palette
   - MXOS palette
   - Launchpad S (legacy) palette
-- 3 custom palette banks (RAM only on MK2, S and Mini MK1)
+- 3 custom palette banks (RAM only on S and Mini MK1)
 - Color palette editor
 - FastLED Apollo Support
 - Performance Mode
@@ -133,7 +133,9 @@ Available `<device>` targets:
 | `minimk1` | Launchpad Mini Mk1     |
 | `lps`     | Launchpad S            |
 
-To build all targets at once:
+The MK2 build uses 48 KiB of extra code space and 16 KiB of internal coreFS storage on 128 KiB units. `cargo mk2` and `cargo all` produce `build/mk2/01-install.syx` and `build/mk2/02-core.syx`.
+
+To build all standard targets at once:
 
 ```sh
 cargo all
@@ -141,7 +143,9 @@ cargo all
 
 ### Flashing the firmware manually
 
-First of all, you need to put your Launchpad into bootloader mode.
+For **Launchpad MK2**, hold Session, User 1, User 2 and Mixer while connecting USB. Send `core-launchpad-mk2-01-install.syx`, wait for the bootloader to reconnect, then send `core-launchpad-mk2-02-core.syx` from the same release.
+
+For Launchpad X, enter bootloader mode as follows.
 
 - Unplug the Launchpad from USB, if it is connected.
 - Hold the "Capture MIDI" button on the top right corner of the Launchpad.

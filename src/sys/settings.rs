@@ -172,7 +172,10 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
     }
 }
 
-#[cfg_attr(feature = "launchpad-pro", inline(never))]
+#[cfg_attr(
+    any(feature = "launchpad-pro", feature = "launchpad-mk2"),
+    inline(never)
+)]
 pub fn load() {
     let settings = unsafe { &mut *SETTINGS.inner.get() };
     *settings = Settings::defaults();
@@ -189,22 +192,22 @@ pub fn load() {
     driver::set_brightness(settings.brightness);
 }
 
-#[cfg(feature = "launchpad-pro")]
+#[cfg(any(feature = "launchpad-pro", feature = "launchpad-mk2"))]
 const REQUESTED: u8 = 4;
 
-#[cfg(feature = "launchpad-pro")]
+#[cfg(any(feature = "launchpad-pro", feature = "launchpad-mk2"))]
 pub fn save() {
     STATE.fetch_or(REQUESTED, Ordering::Relaxed);
 }
 
-#[cfg(feature = "launchpad-pro")]
+#[cfg(any(feature = "launchpad-pro", feature = "launchpad-mk2"))]
 pub(crate) fn flush_requested() {
     if STATE.load(Ordering::Relaxed) & REQUESTED != 0 {
         persist();
     }
 }
 
-#[cfg(not(feature = "launchpad-pro"))]
+#[cfg(not(any(feature = "launchpad-pro", feature = "launchpad-mk2")))]
 #[inline(never)]
 pub fn save() {
     #[cfg(corefs)]
@@ -214,7 +217,7 @@ pub fn save() {
 #[cfg(corefs)]
 fn persist() {
     let flags = STATE.fetch_and(PERSISTENT, Ordering::Relaxed);
-    #[cfg(feature = "launchpad-pro")]
+    #[cfg(any(feature = "launchpad-pro", feature = "launchpad-mk2"))]
     let flags = flags & !REQUESTED;
     if flags == (PERSISTENT | CHANGED)
         && with(|s| crate::storage::edit_inline(|cat| files::store(s, cat))).is_err()

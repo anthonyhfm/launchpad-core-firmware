@@ -1,17 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
-use super::{Error, Result, fs::crc32};
+#[cfg(feature = "launchpad-pro")]
+use super::fs::crc32;
+use super::{Error, Result};
+#[cfg(feature = "launchpad-mk2")]
+use crate::driver::launchpad_mk2::flash::{END, Flash, PAGE, START};
+#[cfg(feature = "launchpad-pro")]
 use crate::driver::launchpad_pro::flash::{END, Flash, PAGE, START};
 
 pub(crate) type Bus = Flash;
 pub(super) const SIZE: u32 = PAGE * 2;
 pub(super) const COUNT: u32 = (END - START) / SIZE;
 const _: () = assert!(COUNT * SIZE == END - START);
+#[cfg(feature = "launchpad-mk2")]
+pub(super) const LEGACY: &[u32] = &[];
+#[cfg(feature = "launchpad-pro")]
 pub(super) const LEGACY: &[u32] = &[0x0801_e000];
+#[cfg(feature = "launchpad-pro")]
 const LEGACY_OFFSET: usize = (LEGACY[0] - START) as usize;
 
+#[cfg(feature = "launchpad-pro")]
 const STOCK_LEN: usize = (0x0801_bc80 - START) as usize;
+#[cfg(feature = "launchpad-pro")]
 const STOCK_CRC: u32 = 0x984b_3bd0;
 
 pub(super) struct Device {
@@ -43,6 +54,12 @@ impl Device {
         Ok(())
     }
 
+    #[cfg(feature = "launchpad-mk2")]
+    pub fn legacy(&self, _: u32, _: &mut [u8]) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+
+    #[cfg(feature = "launchpad-pro")]
     pub fn legacy(&self, addr: u32, data: &mut [u8]) -> Result<()> {
         if !self.ready || addr != LEGACY[0] {
             return Err(Error::Bounds);
@@ -69,6 +86,16 @@ impl Device {
         Ok(bytes)
     }
 
+    #[cfg(feature = "launchpad-mk2")]
+    pub fn prepare_format(&self) -> Result<()> {
+        // Other firmware may have used the top 16 KiB for presets.
+        if self.flash.bytes().iter().any(|&b| b != 0xff) {
+            return Err(Error::UnknownMedia);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "launchpad-pro")]
     pub fn prepare_format(&self) -> Result<()> {
         let (lower, legacy) = self.flash.bytes().split_at(LEGACY_OFFSET);
         let (stock, gap) = lower.split_at(STOCK_LEN);
@@ -83,6 +110,7 @@ impl Device {
     }
 
     pub fn check_mounted(&self) -> Result<()> {
+        #[cfg(feature = "launchpad-pro")]
         if crc32(&self.flash.bytes()[..STOCK_LEN]) == STOCK_CRC {
             return Err(Error::UnknownMedia);
         }

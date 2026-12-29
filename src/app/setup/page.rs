@@ -6,7 +6,7 @@ use crate::app::SurfaceEvent;
 #[derive(Copy, Clone, Eq, PartialEq)]
 pub enum PageId {
     Init,
-    #[cfg(any(feature = "app-config", feature = "mk2-live-config"))]
+    #[cfg(feature = "app-config")]
     Config,
     Leds,
     #[cfg(feature = "pressure-sensitive")]

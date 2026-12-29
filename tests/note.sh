@@ -22,6 +22,6 @@ check pro-mk3 pressure-sensitive rgb-color pad-trigger-threshold
 check pro pressure-sensitive rgb-color pad-trigger-threshold app-config
 check x pressure-sensitive rgb-color pad-trigger-threshold no-setup-btn
 check mini-mk3 compact-note rgb-color no-setup-btn
-check mk2 compact-note rgb-color no-setup-btn mk2-live-config
+check mk2 compact-note rgb-color no-setup-btn app-config
 check s compact-note no-setup-btn launchpad-s-and-mini-common
 check mini-mk1 compact-note no-setup-btn launchpad-s-and-mini-common

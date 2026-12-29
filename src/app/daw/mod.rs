@@ -6,7 +6,7 @@ pub(super) mod fader;
 mod mk2;
 #[cfg(feature = "launchpad-pro-mk3")]
 mod navigation;
-#[cfg(feature = "mk2-live-config")]
+#[cfg(feature = "launchpad-mk2")]
 pub(super) use mk2::channel as user_channel;
 pub mod profile;
 pub mod protocol;

@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
 pub mod din;
+#[path = "../common/f103_flash.rs"]
 pub(crate) mod flash;
 pub mod grid;
 pub mod inputs;

@@ -1,0 +1,32 @@
+--- a/coreemu-runtime/src/machine/f1.rs
++++ b/coreemu-runtime/src/machine/f1.rs
+@@ -9,6 +9,7 @@
+     gpio: [Port; 5],
+     afio: [u32; 8],
+     exti: [u32; 6],
++    pub(super) bkp: u32,
+     gates: [u32; 5],
+     adc: Adc,
+     dma: Dma,
+@@ -198,6 +199,9 @@
+                 self.reschedule |= write.is_some();
+                 return self.system.flash.access(off, write, self.now_ns());
+             }
++            0x4000_6c04 => {
++                return Ok(register(&mut self.f1.as_mut().unwrap().bkp, addr, width, write))
++            }
+             0x4002_3000..=0x4002_300b | 0x4000_7000 => {
+                 return self.system.access(addr, width, write)
+             }
+--- a/coreemu-runtime/src/machine/images.rs
++++ b/coreemu-runtime/src/machine/images.rs
+@@ -274,6 +274,9 @@
+             .usb
+             .generation
+             .wrapping_add(self.configured() as u64);
++        if let (Some(next), Some(old)) = (&mut fresh.f1, &self.device.f1) {
++            next.bkp = old.bkp;
++        }
+         fresh.system.software_reset_flags(previous);
+         fresh.system.dwt = self.device.system.dwt;
+         fresh.system.dwt.system_reset(self.cycles);

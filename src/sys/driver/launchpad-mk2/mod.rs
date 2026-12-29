@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
+#[path = "../common/f103_flash.rs"]
+pub(crate) mod flash;
 pub mod grid;
 pub mod inputs;
 pub mod leds;
 pub mod runtime;
+mod startup;
 pub mod usb;
 
 use crate::app::{AppHost, AppId, SurfaceEvent};
@@ -48,7 +51,7 @@ async fn main(_spawner: Spawner) {
     config.rcc.apb1_pre = APBPrescaler::DIV2;
     config.rcc.apb2_pre = APBPrescaler::DIV2;
 
-    let _p = embassy_stm32::init(config);
+    let p = embassy_stm32::init(config);
 
     embassy_stm32::interrupt::TIM4.set_priority(embassy_stm32::interrupt::Priority::P1);
 
@@ -61,6 +64,7 @@ async fn main(_spawner: Spawner) {
     let grid = GRID.init(grid::Grid::new());
     let runtime_driver = RUNTIME_DRIVER.init(runtime::RuntimeDriver::new(grid));
     driver::install(runtime_driver);
+    crate::storage::install(flash::Flash::new(p.FLASH));
     settings::load();
 
     let app_host = APP_HOST.init_with(|| AppHost::new(AppId::Boot));
@@ -114,6 +118,8 @@ async fn main(_spawner: Spawner) {
                 }
             }
         }
+
+        settings::flush_requested();
     }
 }
 
