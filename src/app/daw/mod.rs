@@ -798,6 +798,11 @@ impl DawApp {
         if !self.visible {
             return;
         }
+        #[cfg(feature = "launchpad-pro")]
+        if index == 99 {
+            led::set_raw(index, 0x00ff00); // Match the selected DAW mode in Setup.
+            return;
+        }
         #[cfg(feature = "launchpad-pro-mk3")]
         {
             if self.held[90] && matches!(index, 90 | 93..=98) {
