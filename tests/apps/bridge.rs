@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Anthony Hofmeister
 // Line-oriented USB-MIDI bridge for the Python management client.
+mod onboarding;
 use coreemu_runtime::machine::{M0Protocol, Machine, Model};
 use std::io::{self, BufRead};
 
@@ -16,7 +17,18 @@ fn main() {
     };
     let image = std::fs::read(format!("build/{name}/fw.bin")).unwrap();
     let mut m = Machine::load_for(model, &image).unwrap();
-    if let Some(record) = std::env::args().nth(2) {
+    let record = std::env::args().nth(2);
+    if model == Model::ProMk3 {
+        if record.is_some() {
+            onboarding::install(&mut m);
+        } else {
+            // No two writable sectors are adjacent, even for the largest app.
+            let mut nor = m.storage().bytes().to_vec();
+            onboarding::seed_at(&mut nor, &(1..=4093).step_by(2).collect::<Vec<_>>());
+            m.storage().load(&nor).unwrap();
+        }
+    }
+    if let Some(record) = record {
         let wire: Vec<_> = (0..record.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&record[i..i + 2], 16).unwrap())

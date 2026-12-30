@@ -129,6 +129,16 @@ struct Volume {
     free: Free,
 }
 
+impl Volume {
+    fn capacity(&self) -> u32 {
+        #[cfg(feature = "launchpad-pro-mk3")]
+        let blocks = COUNT - self.dev.reserved_count;
+        #[cfg(not(feature = "launchpad-pro-mk3"))]
+        let blocks = COUNT;
+        blocks * SIZE
+    }
+}
+
 // A full project can be checked in the middle of a MIDI clock interval.
 // A byte table costs 1 KiB on Pro MK3. Use a 64-byte nibble table elsewhere.
 const CRC_BITS: usize = if cfg!(feature = "launchpad-pro-mk3") {
@@ -220,16 +230,29 @@ pub fn mount() -> Result<()> {
     }
     let v = session.volume()?;
     v.dev.probe()?;
+    #[cfg(feature = "launchpad-pro-mk3")]
+    let directory = v.dev.scan_directory()?;
     v.generation = 0;
     v.tail = 0;
     for block in 0..COUNT {
+        #[cfg(feature = "launchpad-pro-mk3")]
+        if v.dev.is_reserved(block) {
+            continue;
+        }
         scan_root(v, block)?;
     }
     let mut catalog = Catalog::empty();
     if v.generation == 0 {
         v.dev.prepare_format()?;
-        catalog.commit(v, 0, 0, &mut || {})?;
+        #[cfg(feature = "launchpad-pro-mk3")]
+        let root = directory.import(&mut v.dev)?;
+        #[cfg(not(feature = "launchpad-pro-mk3"))]
+        let root = 0;
+        catalog.commit(v, root, root, &mut || {})?;
     } else {
+        #[cfg(feature = "launchpad-pro-mk3")]
+        directory.check_mounted()?;
+        #[cfg(any(feature = "launchpad-pro", feature = "launchpad-mk2"))]
         v.dev.check_mounted()?;
         catalog.load(v)?;
     }
@@ -337,15 +360,15 @@ pub(crate) fn edit_block<'a>(
 }
 
 pub fn capacity() -> Result<u32> {
-    let _session = Session::mounted()?;
-    Ok(COUNT * SIZE)
+    Ok(Session::mounted()?.volume()?.capacity())
 }
 pub fn used() -> Result<u32> {
     let mut session = Session::mounted()?;
-    Ok((COUNT - session.volume()?.free.count) * SIZE)
+    let v = session.volume()?;
+    Ok(v.capacity() - v.free.count * SIZE)
 }
 pub fn available() -> Result<u32> {
-    Ok((COUNT - 1) * SIZE - used()?)
+    Ok((Session::mounted()?.volume()?.free.count - 1) * SIZE)
 }
 pub fn exists(path: &str) -> Result<bool> {
     access(path, |_, cat| match cat.find(path.as_bytes()) {

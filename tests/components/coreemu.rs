@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Anthony Hofmeister
 
+mod onboarding;
 use coreemu_runtime::machine::{M0Protocol, Machine, Model};
 
 struct Device {
@@ -43,6 +44,8 @@ impl Device {
         }
         if let Some(data) = flash {
             m.storage().load(data).unwrap();
+        } else if model == Model::ProMk3 {
+            onboarding::install(&mut m);
         }
         m.run_until_us(14_000_000).unwrap();
         assert!(m.configured());

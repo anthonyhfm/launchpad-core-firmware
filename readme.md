@@ -12,11 +12,15 @@ CoreFW is a full reimplementation of the firmware for the Novation Launchpad dev
 ## Installation
 
 > [!WARNING]
-> **Back up Novation user data before flashing.** First boot on X, Mini MK3 and Pro MK3 replaces that data automatically. Pro MK3 also loses the Onboarding Drive. On the original Pro, reinstalling Novation firmware 182 overwrites part of coreFS. Read the storage and rollback warnings in the [release notes](../../releases) before installing.
+> **Back up your data before flashing.** On first boot, CoreFW replaces user settings and Custom Modes on X and Mini MK3, and projects and templates on Pro MK3. There is no confirmation screen. On the original Pro, reinstalling Novation firmware 182 overwrites part of coreFS. Check the [release notes](../../releases) for your model before installing.
 
-Visit [fw.anthonyhfm.dev](https://fw.anthonyhfm.dev) for a step-by-step installation guide that walks you through flashing CoreFW onto your Launchpad.
+Follow the [installation guide](https://fw.anthonyhfm.dev) or download a [release](../../releases) and flash it through the bootloader's MIDI port. **Launchpad MK2 requires two files from the same release.** Follow the [MK2 installation order](#flashing-the-firmware-manually).
 
-Alternatively, download the firmware from the [releases page](../../releases) and flash it manually via the bootloader's MIDI port. **Launchpad MK2 requires two files from the same release.** Follow the [MK2 installation order](#flashing-the-firmware-manually).
+### Pro MK3 storage and rollback
+
+CoreFW keeps the Onboarding Drive and its visibility setting intact. The drive is available in Novation firmware when enabled. CoreFW presents the remaining space as one coreFS volume shared by apps, settings and user files. If CoreFW cannot verify the drive on first installation, it skips formatting and keeps settings in RAM until power-off.
+
+**To return to Novation firmware, back up your coreFS files first.** Install build **483** or **465** and leave the device powered for several minutes before saving a project. USB and MIDI can become available while the firmware is still clearing coreFS. Verify your first save. Both builds were tested in CoreEMU with simulated flash.
 
 ## Features
 

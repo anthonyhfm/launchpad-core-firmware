@@ -156,6 +156,8 @@ impl Catalog {
             if cfg!(feature = "launchpad-pro-mk3") {
                 let dst = self.destination(v, &mut free)?;
                 if dst != v.root {
+                    #[cfg(feature = "launchpad-pro-mk3")]
+                    v.dev.check_writable(v.root)?;
                     free.release(v.root);
                 }
                 self.commit(v, dst, free.cursor, poll)?;

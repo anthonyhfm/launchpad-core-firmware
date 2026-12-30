@@ -16,6 +16,7 @@ edition = "2024"
 [dependencies]
 coreemu-runtime = { path = "$emu" }
 MANIFEST
+cp tests/storage/onboarding.rs "$dir/src/"
 cp tests/sequencer/coreemu.rs "$dir/src/main.rs"
 cp tests/sequencer/m0.rs "$dir/src/m0.rs"
 cp tests/sequencer/parity.rs "$dir/src/parity.rs"

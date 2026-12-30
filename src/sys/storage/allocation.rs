@@ -30,6 +30,11 @@ impl Catalog {
         poll: &mut dyn FnMut(),
     ) -> Result<Free> {
         let mut free = Free::empty(root);
+        #[cfg(feature = "launchpad-pro-mk3")]
+        {
+            free.bits = dev.reserved;
+            free.count -= dev.reserved_count;
+        }
         free.claim(root)?;
         let mut pos = HEADER;
         while let Some((_, file)) = self.next(&mut pos)? {
@@ -58,6 +63,9 @@ impl Catalog {
             if block != INLINE {
                 return Err(Error::Corrupt);
             }
+        }
+        if free.count == 0 {
+            return Err(Error::NoSpace);
         }
         Ok(free)
     }

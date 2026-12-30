@@ -18,7 +18,7 @@ pub(crate) fn usage() -> Result<Usage> {
     access("/", |v, cat| {
         let mut u = Usage {
             generation: v.generation,
-            capacity: COUNT * SIZE,
+            capacity: v.capacity(),
             available: (v.free.count - 1) * SIZE,
             reserved: SIZE,
             catalog_free: cat.user_capacity()? as u32,

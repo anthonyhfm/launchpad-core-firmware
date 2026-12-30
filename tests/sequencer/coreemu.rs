@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Anthony Hofmeister
 
+mod onboarding;
 use coreemu_runtime::machine::{Machine, Model};
 mod m0;
 mod parity;
@@ -16,7 +17,10 @@ impl Pad {
         Self::from_image(model, std::fs::read(path).unwrap(), stock, 14000)
     }
     fn from_image(model: Model, image: Vec<u8>, stock: bool, boot_ms: u64) -> Self {
-        let m = Machine::load_for(model, &image).unwrap();
+        let mut m = Machine::load_for(model, &image).unwrap();
+        if model == Model::ProMk3 && !stock {
+            onboarding::install(&mut m);
+        }
         let mut pad = Self {
             m,
             model,

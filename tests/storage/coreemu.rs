@@ -3,21 +3,28 @@
 
 use coreemu_runtime::machine::{Machine, Model};
 use std::{fs, process::Command};
+mod onboarding;
 
 const INQUIRY: [[u8; 4]; 2] = [[4, 240, 126, 127], [7, 6, 1, 247]];
 fn advance(m: &mut Machine, ms: u64) {
     m.run_until_us(m.time_us() + ms * 1000).unwrap();
 }
-fn inquiry(m: &mut Machine, model: Model, stock: bool) -> u64 {
-    let (id, mut v) = match model {
+fn inquiry(m: &mut Machine, model: Model, stock: Option<&[u8]>) -> u64 {
+    let (id, version) = match model {
         Model::X => (3, [4, 2, 2]),
         Model::MiniMk3 => (19, [4, 6, 7]),
         Model::ProMk3 => (35, [4, 8, 3]),
         _ => unreachable!(),
     };
-    if !stock {
-        v = [9; 3];
-    }
+    let v = match stock {
+        None => [9; 3],
+        Some(bin) if model == Model::ProMk3 => match &bin[bin.len() - 8..bin.len() - 4] {
+            b"0465" => [4, 6, 5],
+            b"0483" => version,
+            _ => panic!("unsupported Pro MK3 rollback firmware"),
+        },
+        Some(_) => version,
+    };
     let expected = [
         [4, 240, 126, 0],
         [4, 6, 2, 0],
@@ -43,6 +50,8 @@ fn boot(model: Model, bin: &[u8], nor: Option<&[u8]>, stock: bool) -> Machine {
     let mut m = Machine::load_for(model, bin).unwrap();
     if let Some(data) = nor {
         m.storage().load(data).unwrap();
+    } else if model == Model::ProMk3 {
+        onboarding::install(&mut m);
     }
     if stock && model == Model::ProMk3 {
         let mut led = None;
@@ -57,7 +66,7 @@ fn boot(model: Model, bin: &[u8], nor: Option<&[u8]>, stock: bool) -> Machine {
             }
         }
         println!(
-            "Pro 483 boot, first LED {} ms, configured {} ms",
+            "Pro MK3 boot, first LED {} ms, configured {} ms",
             led.unwrap(),
             usb.unwrap()
         );
@@ -69,7 +78,7 @@ fn boot(model: Model, bin: &[u8], nor: Option<&[u8]>, stock: bool) -> Machine {
         assert_eq!(clocks.hclk, 84_000_000);
         assert_eq!(clocks.usb, 48_000_000);
     }
-    inquiry(&mut m, model, stock);
+    inquiry(&mut m, model, stock.then_some(bin));
     m
 }
 fn save(m: &mut Machine, pro: bool) {
@@ -128,6 +137,34 @@ fn saved(bytes: &[u8], pro: bool) -> bool {
         word == 0x7fff
     })
 }
+// Novation firmware also saves system state alongside a project. Follow its actual
+// allocation and check every non-project byte owned by a live file.
+fn retained(stock: &[u8], core: &[u8]) -> std::collections::BTreeSet<usize> {
+    let mut sectors = std::collections::BTreeSet::new();
+    assert_eq!(stock[..8], core[..8]);
+    assert!(stock[0xffe000..] == core[0xffe000..]);
+    for off in (8..4096).step_by(8) {
+        let e = &stock[off..off + 8];
+        if e[7] == 1 && e[2..5] == [0xf0, 0xbf, 0] {
+            assert_eq!(core[off..off + 8], [0; 8]);
+            continue;
+        }
+        assert_eq!(e, &core[off..off + 8]);
+        if e == [255; 8] || e == [0; 8] {
+            continue;
+        }
+        let mut link = u16::from_le_bytes([e[0], e[1]]);
+        while link != 0x7fff {
+            let n = usize::from(link & 0x3fff);
+            assert!((1..=4093).contains(&n) && sectors.insert(n));
+            let addr = n * 4096;
+            assert!(stock[addr..addr + 4096] == core[addr..addr + 4096]);
+            link = u16::from_le_bytes([stock[addr], stock[addr + 1]]);
+        }
+    }
+    sectors
+}
+
 fn marked(nor: &[u8], pro: bool) -> usize {
     let data = if pro {
         &nor[4096..0xffe000]
@@ -191,7 +228,7 @@ fn measure(model: Model, core: &[u8], image: &[u8]) {
         m.leds()[33..36].iter().any(|&v| v > 0),
         "{model:?} pad 11 unlit"
     );
-    let idle = inquiry(&mut m, model, false);
+    let idle = inquiry(&mut m, model, None);
     for value in [23, 24] {
         let start = m.storage().generation;
         write_palette(&mut m, value);
@@ -267,6 +304,7 @@ fn main() {
         _ => panic!(),
     };
     let pro = model == Model::ProMk3;
+    println!("Testing {}", args[2]);
     let stock = fs::read(&args[2]).unwrap();
     let core = fs::read(&args[3]).unwrap();
     let mut m = boot(model, &stock, None, true);
@@ -278,9 +316,9 @@ fn main() {
     assert_eq!(marked(&base, pro), 1);
     fs::write(format!("target/storage-tests/{}-empty.nor", args[1]), &base).unwrap();
     if pro {
-        assert_eq!(&initial[..8], &base[..8]);
-        assert_eq!(&initial[0xffe000..], &base[0xffe000..]);
-        assert_eq!(&base[8..24], &[0; 16]);
+        retained(&initial, &base);
+        onboarding::verify(&initial, &base);
+        assert!(!saved(&base, true));
     } else {
         assert!(initial[..0x17000] == base[..0x17000] && initial[0x20000..] == base[0x20000..]);
     }
@@ -302,7 +340,12 @@ fn main() {
             image = fs::read(file).unwrap();
         }
         let n = marked(&image, pro);
-        let all = if pro { 4093 } else { 9 };
+        let reserved = if pro {
+            retained(&initial, &image)
+        } else {
+            Default::default()
+        };
+        let all = if pro { 4093 - reserved.len() } else { 9 };
         assert!(match level {
             "empty" => n == 1,
             "partial" => n >= all / 3 && n < all * 2 / 3,
@@ -316,21 +359,24 @@ fn main() {
         if pro {
             while m.storage().bytes()[4096..0xffe000]
                 .chunks_exact(4096)
-                .any(|s| s[..2] != [255; 2])
+                .enumerate()
+                .any(|(i, s)| s[..2] != [255; 2] && !reserved.contains(&(i + 1)))
                 && cleanup < 250
             {
                 advance(&mut m, 1000);
                 cleanup += 1;
             }
-            assert!(
-                m.storage().bytes()[4096..0xffe000]
-                    .iter()
-                    .all(|&b| b == 255)
-            );
-            inquiry(&mut m, model, true);
+            let cleaned = m.storage().bytes();
+            onboarding::verify(&initial, cleaned);
+            for (i, block) in cleaned[4096..0xffe000].chunks_exact(4096).enumerate() {
+                if !reserved.contains(&(i + 1)) {
+                    assert!(block.iter().all(|&b| b == 255), "not erased {}", i + 1);
+                }
+            }
+            inquiry(&mut m, model, Some(&stock));
         }
         save(&mut m, pro);
-        inquiry(&mut m, model, true);
+        inquiry(&mut m, model, Some(&stock));
         let result = m.storage().bytes().to_vec();
         assert!(
             saved(&result, pro),
@@ -339,8 +385,10 @@ fn main() {
         let mut back = boot(model, &core, Some(&result), false);
         let after = back.storage().bytes();
         if pro {
+            onboarding::verify(&initial, &result);
+            onboarding::verify(&initial, after);
             assert_eq!(marked(after, true), 1);
-            assert!(result[..8] == after[..8] && result[0xffe000..] == after[0xffe000..]);
+            retained(&result, after);
         } else {
             assert!(result[..0x17000] == after[..0x17000] && result[0x20000..] == after[0x20000..]);
         }

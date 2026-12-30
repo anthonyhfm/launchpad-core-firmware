@@ -186,6 +186,23 @@ def run(emu, profile, legacy):
         == usage["capacity"]
     )
     assert usage["logical"]["apps"] == len(GLOW) + len(PROBE)
+    if model == "lppmk3":
+        # Every odd sector belongs to NAFFS. One path spans 17 isolated blocks.
+        assert usage["capacity"] == 2046 * 4080
+        path = "/data/probe/long"
+        data = bytes((i ^ (i >> 8)) & 255 for i in range(65537))
+        plan = client.preflight(path, len(data))
+        assert plan["blocks"] == 17
+        assert plan["spare_blocks"] == usage["available"] // 4080 - 17
+        client.write(path, data)
+        command("reboot")
+        assert client.read(path) == data
+        assert client.usage()["available"] == usage["available"] - 17 * 4080
+        assert {e["name"] for e in client.list("/data/probe")} == {"long", "song"}
+        client.remove(path)
+        assert client.read("/data/probe/song") == song
+        assert client.usage()["available"] == usage["available"]
+        print("Pro MK3 USB file round trip across 17 isolated sectors passed", flush=True)
     expect("INVALID_PATH", lambda: client.remove("/.migrated"))
     expect("INVALID_PATH", lambda: client.mkdir("/settings"))
     command("reboot")

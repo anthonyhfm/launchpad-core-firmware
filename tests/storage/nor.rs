@@ -6,6 +6,9 @@ use std::cell::RefCell;
 #[cfg(feature = "components")]
 #[path = "../components/runtime.rs"]
 mod app;
+#[cfg(feature = "launchpad-pro-mk3")]
+mod naffs;
+mod onboarding;
 #[path = "../../src/sys/storage/mod.rs"]
 mod storage;
 #[path = "../../src/sys"]
@@ -62,8 +65,8 @@ impl Nor {
     fn new() -> Self {
         let mut mem = vec![0xff; 1 << ID[2]];
         if PRO {
-            mem[..8].copy_from_slice(&[0xd8, 0xc7, 0xb6, 0xa5, 0x8d, 0x7c, 0x6b, 0x5a]);
             mem[END..].fill(0xa6);
+            onboarding::seed(&mut mem);
         } else {
             mem[..START].fill(0x55);
             mem[END..].fill(0xa6);
@@ -166,6 +169,9 @@ fn image() -> Vec<u8> {
 fn protected(before: &[u8]) {
     NOR.with_borrow(|n| {
         assert!(n.mem[END..] == before[END..]);
+        if PRO {
+            onboarding::verify(before, &n.mem);
+        }
         let stop = if PRO { 8 } else { START };
         assert!(n.mem[..stop] == before[..stop]);
     })
@@ -176,7 +182,13 @@ fn files() -> Result<()> {
     reset();
     let before = image();
     storage::mount()?;
-    assert_eq!(storage::capacity()?, ((END - START) / 4096 * BLOCK) as u32);
+    let keep = if PRO { onboarding::SECTORS.len() } else { 0 };
+    assert_eq!(
+        storage::capacity()?,
+        (((END - START) / 4096 - keep) * BLOCK) as u32
+    );
+    assert_eq!(storage::usage()?.capacity, storage::capacity()?);
+    assert_eq!(storage::usage()?.available, storage::available()?);
     assert_eq!(storage::used()?, BLOCK as u32);
     storage::mkdir("/app")?;
     storage::write_stream("/app/data", |w| {
@@ -295,10 +307,15 @@ fn legacy(addr: usize, extended: bool) {
         }
         wire[6..10].copy_from_slice(&(!crc).to_le_bytes());
         if PRO {
-            n.mem[8..16].copy_from_slice(&[1, 0x40, 10, 0, 0, 0, 0, 1]);
-            n.mem[16..24].copy_from_slice(&[2, 0x80, 10, 0, 0, 0, 0, 2]);
-            n.mem[4096..4098].copy_from_slice(&[0xff, 0x7f]);
-            n.mem[8192..8194].copy_from_slice(&[0xff, 0x7f]);
+            let mut project = vec![0; 0xbff0];
+            project[..4].copy_from_slice(b"USER");
+            project[4..8].copy_from_slice(&0xbff0u32.to_le_bytes());
+            onboarding::file(&mut n.mem, 1, 1, 0, &project, &(1..=13).collect::<Vec<_>>());
+            let mut template = [0; 100];
+            template[..4].copy_from_slice(&12u32.to_le_bytes());
+            template[4] = 1;
+            onboarding::file(&mut n.mem, 2, 2, 0, &template, &[14]);
+            n.mem[17] = 0x80;
         } else {
             n.mem[START..START + 8].copy_from_slice(&[0xa5, 0x5a, 0x6d, 0xcf, 255, 255, 255, 0x4f]);
         }

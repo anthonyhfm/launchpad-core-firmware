@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[cfg(feature = "launchpad-pro-mk3")]
+#[path = "pool.rs"]
+mod pool;
 #[path = "stress.rs"]
 mod stress;
 

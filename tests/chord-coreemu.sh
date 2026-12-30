@@ -16,6 +16,7 @@ edition = "2024"
 [dependencies]
 coreemu-runtime = { path = "$emu" }
 MANIFEST
+cp tests/storage/onboarding.rs "$dir/src/"
 cp tests/note/coreemu.rs "$dir/src/main.rs"
 python3 tools/syxtool.py --to-bin "${1:-$HOME/Downloads/launchpadpromk3-firmware-483.syx}" "$dir/483.bin"
 cargo all

@@ -20,11 +20,17 @@ pub(super) const SIZE: u32 = PAYLOAD * (SECTOR / STRIDE);
 pub(super) const STEP: u32 = if PRO { PAGE } else { PAYLOAD };
 // The Pro MK3 reserves a sector prefix only on its first page.
 pub(super) const FIRST_PAGE_PREFIX: u32 = if PRO { PREFIX } else { 0 };
-const SIGNATURE: [u8; 8] = [0xd8, 0xc7, 0xb6, 0xa5, 0x8d, 0x7c, 0x6b, 0x5a];
+#[cfg(feature = "launchpad-pro-mk3")]
+#[path = "naffs.rs"]
+mod naffs;
 
 pub(super) struct Device {
     bus: ExtFlash<'static>,
     ready: bool,
+    #[cfg(feature = "launchpad-pro-mk3")]
+    pub(super) reserved: [u32; COUNT.div_ceil(32) as usize],
+    #[cfg(feature = "launchpad-pro-mk3")]
+    pub(super) reserved_count: u32,
 }
 
 fn address(command: u8, offset: u32) -> [u8; 4] {
@@ -48,7 +54,14 @@ fn check_range(addr: u32, len: usize, start: u32, end: u32) -> Result<()> {
 
 impl Device {
     pub fn new(bus: ExtFlash<'static>) -> Self {
-        Self { bus, ready: false }
+        Self {
+            bus,
+            ready: false,
+            #[cfg(feature = "launchpad-pro-mk3")]
+            reserved: [0; COUNT.div_ceil(32) as usize],
+            #[cfg(feature = "launchpad-pro-mk3")]
+            reserved_count: 0,
+        }
     }
 
     pub fn id(&mut self) -> Result<[u8; 3]> {
@@ -123,6 +136,8 @@ impl Device {
     #[inline(never)]
     fn page(&mut self, addr: u32, bytes: &[u8], poll: &mut dyn FnMut()) -> Result<()> {
         check_range(addr, bytes.len(), START, END)?;
+        #[cfg(feature = "launchpad-pro-mk3")]
+        self.check_writable((addr - START) / SECTOR)?;
         if bytes.is_empty() || bytes.len() > (PAGE - addr % PAGE) as usize {
             return Err(Error::Bounds);
         }
@@ -153,6 +168,8 @@ impl Device {
 
     pub fn erase_with(&mut self, block: u32, poll: &mut dyn FnMut()) -> Result<()> {
         let addr = sector(block)?;
+        #[cfg(feature = "launchpad-pro-mk3")]
+        self.check_writable(block)?;
         self.sync_with(poll)?;
         if !self.blank(block, 0, poll)? {
             self.mutate(address(0x20, addr), &[], poll)?;
@@ -262,7 +279,8 @@ impl Device {
         Ok(())
     }
 
-    fn check_confstore(&mut self) -> Result<()> {
+    #[cfg(not(feature = "launchpad-pro-mk3"))]
+    pub fn prepare_format(&mut self) -> Result<()> {
         for addr in (START..END).step_by(PAGE as usize) {
             let mut page = [0; PAGE as usize];
             self.raw_read(addr, &mut page)?;
@@ -286,47 +304,12 @@ impl Device {
         Ok(())
     }
 
-    fn directory(&mut self, invalidate: bool) -> Result<bool> {
-        let mut buf = [0; 8];
-        self.raw_read(0, &mut buf)?;
-        if buf != SIGNATURE {
-            return Err(Error::UnknownMedia);
-        }
-        let mut active = false;
-        for addr in (8..SECTOR).step_by(8) {
-            self.raw_read(addr, &mut buf)?;
-            if buf == [0xff; 8] || buf == [0; 8] {
+    #[cfg(feature = "launchpad-pro-mk3")]
+    pub fn prepare_format(&mut self) -> Result<()> {
+        for block in 0..COUNT {
+            if self.is_reserved(block) {
                 continue;
             }
-            let word = u16::from_le_bytes([buf[0], buf[1]]);
-            if !matches!(word >> 14, 1 | 2) || !(1..=COUNT).contains(&u32::from(word & 0x3fff)) {
-                return Err(Error::UnknownMedia);
-            }
-            active = true;
-            if invalidate {
-                self.mutate(address(2, addr), &[0; 8], &mut || {})?;
-                self.raw_read(addr, &mut buf)?;
-                if buf != [0; 8] {
-                    return Err(Error::Io);
-                }
-            }
-        }
-        Ok(active)
-    }
-
-    pub fn check_mounted(&mut self) -> Result<()> {
-        if PRO && self.directory(false)? {
-            return Err(Error::UnknownMedia);
-        }
-        Ok(())
-    }
-
-    pub fn prepare_format(&mut self) -> Result<()> {
-        if !PRO {
-            return self.check_confstore();
-        }
-        let active = self.directory(false)?;
-        for block in 0..COUNT {
             let mut header = [0; 32];
             self.raw_read(sector(block)?, &mut header)?;
             let next = u16::from_le_bytes([header[0], header[1]]);
@@ -340,9 +323,6 @@ impl Device {
             {
                 return Err(Error::UnknownMedia);
             }
-        }
-        if active {
-            self.directory(true)?;
         }
         Ok(())
     }

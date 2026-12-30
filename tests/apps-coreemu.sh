@@ -20,6 +20,7 @@ edition = "2024"
 [dependencies]
 coreemu-runtime = { path = "$emu" }
 MANIFEST
+cp tests/storage/onboarding.rs "$dir/src/"
 cp tests/apps/bridge.rs "$dir/src/main.rs"
 cargo build --release --manifest-path "$dir/Cargo.toml"
 if [ "${SKIP_BUILD:-0}" != 1 ]; then

@@ -43,6 +43,11 @@ fn write(path: &str, data: &[u8], method: usize, chunk: usize) -> Result<()> {
 
 #[test]
 fn mixed_operations() -> Result<()> {
+    reset();
+    run()
+}
+
+pub(super) fn run() -> Result<()> {
     // Reproduce a long run by setting COREFS_STRESS_STEPS=50000.
     let steps = std::env::var("COREFS_STRESS_STEPS")
         .map(|s| s.parse::<usize>().unwrap())
@@ -96,7 +101,6 @@ fn mixed_operations() -> Result<()> {
     let chunks = [1, 3, 7, 16, 17, 127, 254, 448, 512, 1025, 2048, 8192];
     let mut files = Files::default();
     let (mut interrupted, mut unchanged, mut full) = (0, 0, 0);
-    reset();
     settings::load();
     storage::mkdir("/data")?;
     for i in 0..steps {

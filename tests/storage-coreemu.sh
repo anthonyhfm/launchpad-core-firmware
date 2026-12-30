@@ -18,6 +18,7 @@ edition = "2024"
 [dependencies]
 coreemu-runtime = { path = "$emu" }
 MANIFEST
+cp tests/storage/onboarding.rs "$dir/src/"
 cp tests/storage/coreemu.rs "$dir/src/main.rs"
 cargo build --manifest-path "$dir/Cargo.toml" --release --bin storage-coreemu
 run() {
@@ -43,6 +44,10 @@ package mini
 package lppmk3
 run x launchpadx-firmware-422 build/lpx/fw.bin
 run mini-mk3 launchpadminimk3-firmware-467 build/mini/fw.bin
+# Keep the 483 flash fixture for the MSD reader tests.
+if [ -f "$stock/LPProMK3-465.bin" ]; then
+    "$dir/target/release/storage-coreemu" pro-mk3 "$stock/LPProMK3-465.bin" build/lppmk3/fw.bin
+fi
 run pro-mk3 launchpadpromk3-firmware-483 build/lppmk3/fw.bin
 
 if [ "${MIDI_BENCH:-0}" = 1 ]; then

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
+mod onboarding;
 use coreemu_runtime::machine::{M0Protocol, Machine, Model};
 
 struct Pad {
@@ -13,6 +14,7 @@ impl Pad {
     fn new(model: Model, path: &str, stock: bool) -> Self {
         let mut m = Machine::load_for(model, &std::fs::read(path).unwrap()).unwrap();
         if model == Model::ProMk3 && !stock {
+            onboarding::install(&mut m);
             m.set_m0_protocol(M0Protocol::Roadrunner).unwrap();
         }
         m.run_until_us(14_000_000).unwrap();

@@ -16,6 +16,7 @@ edition = "2024"
 coreemu-runtime = { path = "$emu" }
 MANIFEST
 cp tests/components/fixtures.rs "$dir/src/"
+cp tests/storage/onboarding.rs "$dir/src/"
 cp tests/components/coreemu.rs "$dir/src/main.rs"
 cargo lpx
 cargo mini

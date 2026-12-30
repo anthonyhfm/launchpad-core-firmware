@@ -3,6 +3,7 @@
 
 //! A virtual keyboard and a cable on each physical MIDI OUT. Observe the
 //! USART shift registers independently of the USB MIDI endpoints.
+mod onboarding;
 use coreemu_runtime::machine::{Machine, Model};
 mod m0;
 
@@ -17,6 +18,7 @@ impl Device {
         let mk3 = model == Model::ProMk3;
         let mut m = Machine::load_for(model, &std::fs::read(path).unwrap()).unwrap();
         if mk3 && !stock {
+            onboarding::install(&mut m);
             m0::configure(&mut m);
         }
         let mut d = Self { m, mk3, stock };
