@@ -44,6 +44,7 @@ mod app {
     ))]
     pub(crate) use super::note;
     #[cfg(any(
+        feature = "launchpad-pro",
         feature = "launchpad-x",
         feature = "launchpad-mk2",
         feature = "launchpad-pro-mk3"
@@ -51,6 +52,7 @@ mod app {
     pub(crate) use super::{AftertouchEvent, App, MidiEvent, performance};
     pub use super::{AppId, apptrait, events};
     #[cfg(any(
+        feature = "launchpad-pro",
         feature = "launchpad-x",
         feature = "launchpad-mk2",
         feature = "launchpad-pro-mk3"
@@ -100,6 +102,7 @@ mod driver {
     pub fn set_brightness(_: u8) {}
     pub fn send_midi(port: MidiPort, data: &[u8]) {
         #[cfg(any(
+            feature = "launchpad-pro",
             feature = "launchpad-x",
             feature = "launchpad-mk2",
             feature = "launchpad-pro-mk3"

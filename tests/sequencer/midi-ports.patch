@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Anthony Hofmeister
+
+--- a/coreemu-stm32/src/f1.rs
++++ b/coreemu-stm32/src/f1.rs
+@@ -70,4 +70,6 @@
+ #[derive(PartialEq, Eq)]
+ pub struct Usart {
++    pub shifted: u8,
++    rx: u8,
+     regs: [u32; 7],
+     due: u64,
+@@ -76,4 +78,6 @@
+     fn default() -> Self {
+         Self {
++            shifted: 0,
++            rx: 0,
+             regs: [0xc0, 0, 0, 0, 0, 0, 0],
+             due: u64::MAX,
+@@ -82,4 +86,11 @@
+ }
+ impl Usart {
++    pub fn inject(&mut self, data: u8) {
++        assert_eq!(self.regs[3] & 0x2004, 0x2004);
++        assert_eq!(self.regs[0] & 32, 0, "USART3 overrun");
++        self.rx = data;
++        self.regs[0] |= 32;
++    }
++
+     pub fn deadline(&self) -> u64 {
+         self.due
+@@ -97,4 +108,5 @@
+         if self.enabled() && self.due == u64::MAX && self.regs[0] & 128 == 0 {
+             self.regs[0] |= 128;
++            self.shifted = self.regs[1] as u8;
+             let bits = 10 + u64::from(self.regs[3] >> 12 & 1);
+             self.due = now + bits * div * u64::from(self.regs[2].max(1));
+@@ -124,4 +136,8 @@
+             return Err(format!("invalid USART offset {off:x}"));
+         }
++        if write.is_none() && off == 4 {
++            self.regs[0] &= !32;
++            return Ok(u32::from(self.rx));
++        }
+         if let Some(v) = write {
+             match off {
+--- a/coreemu-runtime/src/machine/f1.rs
++++ b/coreemu-runtime/src/machine/f1.rs
+@@ -14,4 +14,34 @@
+     dma: Dma,
+     usart: Usart,
++    pub(super) wire: [Vec<(u64, u8)>; 2],
++}
++
++impl Machine {
++    pub fn midi_thru(&mut self) -> bool {
++        let gpio = &mut self.device.gpio;
++        let mode = gpio.access(0x4002_0000, 4, None, 0).unwrap();
++        assert_eq!((mode >> 14) & 3, 1, "PA7 output");
++        gpio.access(0x4002_0014, 4, None, 0).unwrap() & (1 << 7) != 0
++    }
++
++    pub fn midi_in(&mut self, byte: u8) {
++        let d = &mut self.device;
++        if let Some(p) = &mut d.f1 {
++            p.usart.inject(byte);
++            d.service_f1().unwrap();
++        } else {
++            d.midi4(byte);
++        }
++        d.reschedule = true;
++    }
++
++    pub fn midi_wire(&mut self) -> [Vec<(u64, u8)>; 2] {
++        let d = &mut self.device;
++        std::mem::take(if let Some(p) = &mut d.f1 {
++            &mut p.wire
++        } else {
++            &mut d.f7.as_mut().unwrap().wire
++        })
++    }
+ }
+
+@@ -281,4 +311,5 @@
+             }
+             if p.usart.deadline() == at {
++                p.wire[0].push((ns / 1000, p.usart.shifted));
+                 p.usart.complete(div2);
+             }
+--- a/coreemu-runtime/src/machine/pro_mk3.rs
++++ b/coreemu-runtime/src/machine/pro_mk3.rs
+@@ -21,4 +21,5 @@
+ pub(super) struct Peripherals {
+     uart: [Uart; 4],
++    pub(super) wire: [Vec<(u64, u8)>; 2],
+     rng: Rng,
+     pub(super) watchdog: Watchdog,
+@@ -29,4 +30,5 @@
+         Self {
+             uart: Default::default(),
++            wire: Default::default(),
+             rng: Default::default(),
+             watchdog: Default::default(),
+@@ -43,4 +45,12 @@
+
+ impl Device {
++    pub(super) fn midi4(&mut self, byte: u8) {
++        let now = self.cycle_base + self.bus_offset;
++        let uart = &mut self.f7.as_mut().unwrap().uart[2];
++        assert!(uart.receiving());
++        uart.receive(byte, now);
++        self.service_f7().unwrap();
++    }
++
+     /// Let native code run across RX bytes only while all of the following
+     /// are true: the destination is guarded, LISR stays constant, no other
+@@ -231,4 +241,6 @@
+                 if i == 0 {
+                     self.board.m0.write(byte, us);
++                } else if i >= 2 {
++                    f.wire[i - 2].push((us, byte));
+                 }
+             }

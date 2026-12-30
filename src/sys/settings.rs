@@ -12,10 +12,6 @@ use crate::utils::palette::PALETTE_NOVATION;
 mod files;
 #[cfg(corefs)]
 pub(crate) use files::CATALOG_BYTES;
-#[cfg(corefs)]
-mod legacy;
-#[cfg(all(corefs, any(feature = "launchpad-pro", feature = "launchpad-mk2")))]
-pub(crate) use legacy::valid_wire_len;
 
 #[cfg(feature = "pad-trigger-threshold")]
 pub const PAD_TRIGGER_LEVELS: u8 = 4;
@@ -26,8 +22,29 @@ pub const DEFAULT_PAD_TRIGGER_LEVEL: u8 = if cfg!(feature = "launchpad-pro") {
     0
 };
 
+#[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct MidiSettings {
+    pub receive_clock: bool,
+    pub transmit_clock: bool,
+    pub thru: bool,
+    pub unquantized: bool,
+}
+
+#[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+impl MidiSettings {
+    pub const DEFAULT: Self = Self {
+        receive_clock: true,
+        transmit_clock: true,
+        thru: false,
+        unquantized: false,
+    };
+}
+
 #[derive(Copy, Clone)]
 pub struct Settings {
+    #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+    pub midi: MidiSettings,
     #[cfg(feature = "launchpad-mk2")]
     pub user_channels: [u8; 2],
     pub brightness: u8,
@@ -53,6 +70,8 @@ impl Settings {
             palette: 0,
             #[cfg(feature = "launchpad-mk2")]
             user_channels: [0; 2],
+            #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+            midi: MidiSettings::DEFAULT,
             mirror_enabled: 0,
             #[cfg(feature = "pad-trigger-threshold")]
             pad_trigger_level: DEFAULT_PAD_TRIGGER_LEVEL,
@@ -70,6 +89,8 @@ impl Settings {
             palette: 0,
             #[cfg(feature = "launchpad-mk2")]
             user_channels: [0; 2],
+            #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+            midi: MidiSettings::DEFAULT,
             mirror_enabled: 0,
             #[cfg(feature = "pad-trigger-threshold")]
             pad_trigger_level: DEFAULT_PAD_TRIGGER_LEVEL,

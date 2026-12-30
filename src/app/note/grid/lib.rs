@@ -27,6 +27,22 @@ impl Grid {
         chord: chord::State::NEW,
     };
 
+    /// On a Live page change the Pro MK3 lifts each pad in scan order,
+    /// from the top left. Sustained notes instead release in pitch order.
+    pub fn release_surface(&mut self, chord: bool, channel: u8, send: Send) {
+        if !chord || self.held[SUSTAIN] == 0 {
+            for row in (0..8).rev() {
+                for i in row * 8..row * 8 + 8 {
+                    for k in 1..self.held[i] {
+                        let n = self.notes(i, chord)[k as usize - 1];
+                        self.voice(n, 0, chord, channel, send);
+                    }
+                }
+            }
+        }
+        self.silence(channel, send);
+    }
+
     pub fn silence(&mut self, channel: u8, send: Send) {
         for (n, &count) in self.local.iter().enumerate() {
             if count != 0 {
@@ -76,7 +92,7 @@ impl Grid {
     }
 
     #[inline(never)]
-    pub fn play(
+    pub fn play<const GROUP_CHORDS: bool>(
         &mut self,
         i: usize,
         velocity: u8,
@@ -112,9 +128,26 @@ impl Grid {
                 }
             }
         }
+        // On the Pro MK3 the triad column (unlike the two bank columns) retires
+        // all old voices before any new attack. A collision with a different
+        // source (a running sequencer) is resolved separately at MIDI output.
+        let grouped = GROUP_CHORDS && chord && down && i % 8 == 5;
+        if grouped {
+            for &n in self.notes(i, true) {
+                if self.local[n as usize] != 0 {
+                    send(0x80 | channel, n, 0);
+                }
+            }
+        }
         for k in 1..self.held[i] {
             let n = self.notes(i, chord)[k as usize - 1];
-            self.voice(n, velocity, chord, channel, send);
+            if grouped {
+                let count = &mut self.local[n as usize];
+                *count = (*count & !SUSTAINED) + 1;
+                send(0x90 | channel, n, velocity);
+            } else {
+                self.voice(n, velocity, chord, channel, send);
+            }
         }
         if !down {
             if self.chord.editing_pad == i as u8 {

@@ -11,7 +11,8 @@ SECTIONS
        names beginning with a capital letter. Keep vector targets local. */
     CLASS(handlers) { *(.text.[A-Z]* .text.main) }
     CLASS(prefer_upper) {
-        *(.text.*storage* .text.*settings* .text.*instrument_grid*)
+        /* Keep the sequencer together, leaving room for growth in both images. */
+        *(.text.*storage* .text.*settings* .text.*instrument_grid* .text.*sequencer*)
         *(.rodata .rodata.*)
     }
     CLASS(prefer_lower) { *(.text .text.*) }

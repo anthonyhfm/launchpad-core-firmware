@@ -58,6 +58,8 @@ impl VelocityPage {
 impl Page for VelocityPage {
     fn on_enter(&mut self) {
         led::set_raw(69, 0x551500);
+        #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+        led::set_raw(102, 0xff4d00);
         TITLE.draw();
         self.draw();
         #[cfg(feature = "pad-trigger-threshold")]

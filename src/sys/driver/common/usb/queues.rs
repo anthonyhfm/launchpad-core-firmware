@@ -298,6 +298,13 @@ impl UsbQueues {
         }
     }
 
+    // A project save can service the standalone performance port, but a
+    // SysEx request may need the same volume. Leave it and everything
+    // after it queued in the original order until the save finishes.
+    pub fn performance_ready(&self) -> bool {
+        self.rx_ready() && matches!(self.raw_rx.buffer[self.raw_rx.tail].data[0], 0x18..=0x1f)
+    }
+
     // Signal resume only on the transition from NAK to a full packet of space.
     pub fn pop_rx(
         &mut self,

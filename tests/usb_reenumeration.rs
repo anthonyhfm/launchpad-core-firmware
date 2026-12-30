@@ -239,6 +239,29 @@ fn raw_out_reserves_a_whole_transfer_and_resumes_once_across_wrap() {
 
 #[cfg(feature = "pma-raw-rx")]
 #[test]
+fn project_save_services_standalone_midi_without_bypassing_sysex_or_daw() {
+    let mut q = queues::UsbQueues::new();
+    let mut receiver = midi::SysexReceiver::new();
+    let packets = [
+        [0x1f, 0xfa, 0, 0],
+        [0x1f, 0xf8, 0, 0],
+        [0x19, 0x90, 60, 127],
+        [0x14, 0xf0, 0, 32],
+        [0x16, 41, 0xf7, 0],
+        [0x0b, 0xb0, 93, 127],
+        [0x18, 0x80, 60, 0],
+    ];
+    assert!(!q.performance_ready());
+    q.receive_packet(packets.into_iter());
+    for (i, packet) in packets.into_iter().enumerate() {
+        assert_eq!(q.performance_ready(), i < 3 || i == 6);
+        assert_eq!(q.pop_rx(&mut receiver).unwrap().0.data, packet);
+    }
+    assert!(!q.performance_ready());
+}
+
+#[cfg(feature = "pma-raw-rx")]
+#[test]
 fn raw_out_keeps_wire_order_and_discards_partial_frames_on_reset() {
     let mut q = queues::UsbQueues::new();
     let mut receiver = midi::SysexReceiver::new();

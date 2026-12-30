@@ -111,6 +111,14 @@ impl ExtFlash<'_> {
                     );
                     if op == 2 {
                         assert!(len > 0 && addr % 256 + len <= 256);
+                        assert!(data.iter().any(|&v| v != 0xff), "empty Page Program");
+                        if !PRO && addr % 256 != 0 {
+                            // Even the first fragment of a journal record or
+                            // packed DATA must follow its confstore marker.
+                            let page = addr & !255;
+                            assert_eq!(&n.mem[page..page + 8], &[0; 8]);
+                            assert_eq!(&n.mem[page + 8..page + 16], b"coreFS01");
+                        }
                     } else {
                         assert_eq!(addr % 4096, 0);
                     }
@@ -297,7 +305,7 @@ fn legacy(addr: usize, extended: bool) {
     })
 }
 #[test]
-fn settings_migration() -> Result<()> {
+fn ignores_old_settings_and_loads_only_corefs() -> Result<()> {
     for &addr in if PRO {
         &[0xffe100, 0xffe000][..]
     } else {
@@ -311,7 +319,9 @@ fn settings_migration() -> Result<()> {
             legacy(addr, ext);
             let before = image();
             settings::load();
-            assert!(storage::exists("/.migrated")?);
+            assert!(!storage::exists("/.migrated")?);
+            assert_eq!(storage::usage()?.generation, 1);
+            assert!(!storage::exists("/settings")? && !storage::exists("/palettes")?);
             assert_eq!(storage::used()?, BLOCK as u32);
             if PRO {
                 NOR.with_borrow(|n| assert_eq!(n.mem[8..24], [0; 16]));
@@ -332,12 +342,18 @@ fn settings_migration() -> Result<()> {
                     s.palette,
                     s.mirror_enabled
                 ],
-                [3, 1, 2, 1, 2, 4, 1]
+                [7, 0, 1, 0, 0, 0, 0]
             );
             #[cfg(feature = "pad-trigger-threshold")]
-            assert_eq!(s.pad_trigger_level, if ext { 2 } else { 0 });
-            assert_eq!(s.custom_palette, [[[23; 128]; 3]; 3]);
-            settings::update(|s| s.brightness = 6);
+            assert_eq!(s.pad_trigger_level, 0);
+            assert_eq!(
+                s.custom_palette,
+                [palette::PALETTE_NOVATION.into_channels(); 3]
+            );
+            settings::update(|s| {
+                s.brightness = 6;
+                s.custom_palette = [[[23; 128]; 3]; 3];
+            });
             settings::save();
             storage::edit_inline(|cat| cat.set_inline("/palettes/1.bin", Some(&[0; 390])))?;
             reboot();
@@ -367,20 +383,64 @@ fn settings_migration() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "launchpad-pro-mk3")]
 #[test]
-fn failed_marker_check_keeps_changes_in_ram() -> Result<()> {
+fn midi_settings_are_global_and_independent_of_system_settings() -> Result<()> {
+    use settings::MidiSettings;
+    const PATH: &str = "/settings/midi.bin";
+    reset();
+    settings::load();
+    assert_eq!(settings::get().midi, MidiSettings::DEFAULT);
+    assert!(!storage::exists(PATH)?);
+    for mode in 0..16 {
+        let midi = MidiSettings {
+            receive_clock: mode & 1 != 0,
+            transmit_clock: mode & 2 != 0,
+            thru: mode & 4 != 0,
+            unquantized: mode & 8 != 0,
+        };
+        settings::update(|s| {
+            s.midi = midi;
+            s.brightness = 3;
+        });
+        settings::save();
+        reboot();
+        settings::load();
+        assert_eq!(settings::get().midi, midi);
+        assert_eq!(storage::exists(PATH)?, mode != 3);
+    }
+    for flags in [0x80, 0] {
+        let mut bytes = [6, 1, flags, 0, 0, 0, 0];
+        if flags == 0x80 {
+            let crc = storage::crc32(&bytes[..3]);
+            bytes[3..].copy_from_slice(&crc.to_le_bytes());
+        }
+        storage::edit_inline(|cat| cat.set_inline(PATH, Some(&bytes)))?;
+        reboot();
+        settings::load();
+        assert_eq!(settings::get().midi, MidiSettings::DEFAULT);
+        assert_eq!(settings::get().brightness, 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn old_marker_is_ignored_and_preserved() -> Result<()> {
     reset();
     settings::load();
     storage::edit_inline(|cat| cat.set_inline("/.migrated", Some(b"invalid")))?;
     let writes = ops();
     reboot();
     settings::load();
-    for level in [2, 4] {
-        settings::update(|s| s.brightness = level);
-        settings::save();
-        assert_eq!(settings::get().brightness, level);
-        assert_eq!(ops(), writes);
-    }
+    assert_eq!(ops(), writes);
+    settings::update(|s| s.brightness = 4);
+    settings::save();
+    reboot();
+    settings::load();
+    assert_eq!(settings::get().brightness, 4);
+    let mut marker = [0; 7];
+    storage::read("/.migrated", &mut marker)?;
+    assert_eq!(&marker, b"invalid");
     Ok(())
 }
 
@@ -394,11 +454,19 @@ fn full_and_wear() -> Result<()> {
     let sectors = NOR.with_borrow(|n| {
         n.log
             .iter()
-            .filter(|e| e.0 == 0x20 && e.1 >= START + 8192)
+            .filter(|e| e.0 == 2 && e.1 >= START && e.1 % 4096 == 0)
             .map(|e| e.1)
             .collect::<std::collections::BTreeSet<_>>()
     });
-    assert!(sectors.len() >= 7);
+    if PRO {
+        assert!(erase_log().is_empty());
+        // Four versions of 900 bytes fit per block. All 40 catalog
+        // updates share the block used at format time.
+        assert_eq!(sectors.len(), 11);
+    } else {
+        assert_eq!(sectors.len(), 9);
+        assert!(erase_log().len() <= 4);
+    }
     assert_eq!(
         storage::write_stream("/large", |w| loop {
             w.write(&[1; 4096])?;
@@ -423,12 +491,12 @@ fn interrupt(before: &[u8], cut: usize) {
     reboot();
 }
 #[test]
-fn reset_during_format_and_migration() -> Result<()> {
+fn reset_during_format_never_imports_old_settings() -> Result<()> {
     reset();
     legacy(if PRO { 0xffe000 } else { 0xfe000 }, false);
     let initial = image();
     settings::load();
-    assert!(storage::exists("/.migrated")?);
+    assert!(!storage::exists("/.migrated")?);
     let count = ops();
     for cut in 1..=count {
         interrupt(&initial, cut);
@@ -437,12 +505,15 @@ fn reset_during_format_and_migration() -> Result<()> {
         reboot();
         settings::load();
         protected(&initial);
-        assert_eq!(settings::get().brightness, 3);
-        assert_eq!(settings::get().custom_palette, [[[23; 128]; 3]; 3]);
+        assert_eq!(settings::get().brightness, 7);
+        assert_eq!(
+            settings::get().custom_palette,
+            [palette::PALETTE_NOVATION.into_channels(); 3]
+        );
         match storage::exists("/.migrated") {
-            Ok(true) => assert!(storage::exists("/palettes/2.bin")?),
+            Ok(false) => assert!(!storage::exists("/palettes")?),
             Err(Error::NotMounted) => assert_eq!(ops(), cut),
-            other => panic!("migration cut {cut}: {other:?}"),
+            other => panic!("format cut {cut}: {other:?}"),
         }
     }
     Ok(())
@@ -482,10 +553,10 @@ fn fill_fixture() -> Result<()> {
     reset();
     NOR.with_borrow_mut(|n| n.mem = std::fs::read(&path).unwrap());
     storage::mount()?;
-    assert!(storage::exists("/.migrated")?);
+    assert!(!storage::exists("/.migrated")?);
     let blocks = storage::available()? as usize / BLOCK;
     let count = if std::env::var("FILL").unwrap() == "partial" {
-        (blocks / 2).saturating_sub(1)
+        blocks / 2
     } else {
         blocks
     };
@@ -495,6 +566,15 @@ fn fill_fixture() -> Result<()> {
         }
         Ok(())
     })?;
+    if count == blocks {
+        // Force a catalog rollover to include the last spare sector in
+        // the stock firmware's cleanup, even with journaled catalogs.
+        for value in 0..8 {
+            storage::write_atomic("/rollover", &[value; 512])?;
+        }
+        storage::remove("/rollover")?;
+        assert_eq!(storage::available()?, 0);
+    }
     println!("allocated {} / {}", storage::used()?, storage::capacity()?);
     std::fs::write(path, image()).unwrap();
     Ok(())
@@ -524,11 +604,13 @@ fn repeated_settings_and_interrupted_save() -> Result<()> {
     }
     let snapshot = image();
     let start = ops();
+    let generation = storage::usage()?.generation;
     let edit = || {
         settings::update(|s| s.custom_palette[2][1].fill(42));
         settings::save();
     };
     edit();
+    assert_eq!(storage::usage()?.generation, generation + 1);
     assert!(ops() > start);
     for cut in 1..=ops() - start {
         interrupt(&snapshot, cut);
@@ -565,7 +647,7 @@ fn old_littlefs_and_damaged_catalog_are_read_only() -> Result<()> {
     storage::mount()?;
     storage::write_atomic("/keep", b"data")?;
     let count = ops();
-    NOR.with_borrow_mut(|n| n.mem[START + 4096 + 32] ^= 1);
+    NOR.with_borrow_mut(|n| n.mem[START + 48] ^= 1);
     reboot();
     assert_eq!(storage::mount(), Err(Error::Corrupt));
     assert_eq!(ops(), count);
@@ -696,6 +778,7 @@ fn settings_and_palette_are_one_commit() -> Result<()> {
     settings::load();
     let before = image();
     let start = ops();
+    let generation = storage::usage()?.generation;
     let edit = || {
         settings::update(|s| {
             s.brightness = 2;
@@ -704,10 +787,8 @@ fn settings_and_palette_are_one_commit() -> Result<()> {
         settings::save();
     };
     edit();
-    assert_eq!(
-        NOR.with_borrow(|n| n.log[start..].iter().filter(|e| e.0 == 0x20).count()),
-        1
-    );
+    assert_eq!(storage::usage()?.generation, generation + 1);
+    assert!(!NOR.with_borrow(|n| n.log[start..].iter().any(|e| e.0 == 0x20)));
     let writes = ops() - start;
     for cut in 1..=writes {
         interrupt(&before, cut);
@@ -860,5 +941,148 @@ fn settings_save_deferred_while_upload_is_open() -> Result<()> {
     settings::load();
     assert_eq!(settings::get().brightness, 3);
     assert!(!storage::exists("/apps")?);
+    Ok(())
+}
+
+#[path = "../sequencer/engine.rs"]
+mod sequencer;
+
+mod wear;
+fn erase_log() -> Vec<usize> {
+    NOR.with_borrow(|n| {
+        n.log
+            .iter()
+            .filter(|e| e.0 == 0x20)
+            .map(|e| (e.1 - START) / 4096)
+            .collect()
+    })
+}
+
+fn disk_root(block: usize) -> usize {
+    START + block * 4096 + 16
+}
+fn restore(mem: &[u8], cut: usize) -> Result<()> {
+    interrupt(mem, cut);
+    storage::mount()
+}
+
+fn cut_after(commands: usize) {
+    NOR.with_borrow_mut(|n| n.cut = n.log.len().saturating_add(commands));
+}
+
+#[test]
+fn blank_check_covers_the_entire_physical_sector() -> Result<()> {
+    reset();
+    storage::mount()?;
+    assert!(erase_log().is_empty());
+    NOR.with_borrow_mut(|n| n.mem[START + 8191] = 0);
+    storage::write_stream("/a", |w| w.write(b"only the last byte was dirty"))?;
+    assert_eq!(erase_log(), [1]);
+    assert_eq!(image()[START + 8191], 0xff);
+    storage::write_atomic("/b", b"short")?;
+    assert_eq!(erase_log(), [1]);
+    Ok(())
+}
+
+#[test]
+fn journal_on_fully_previously_programmed_media() -> Result<()> {
+    reset();
+    settings::load();
+    settings::update(|s| s.custom_palette = [[[22; 128]; 3]; 3]);
+    settings::save();
+    // Force a real erase even on the first visit to every free sector.
+    // The catalog already occupies a marked block and keeps its tail.
+    NOR.with_borrow_mut(|n| {
+        for sector in n.mem[START..END].chunks_exact_mut(4096) {
+            if sector.iter().all(|&b| b == 0xff) {
+                sector[4095] = 42;
+            }
+        }
+        n.log.clear();
+    });
+    reboot();
+    settings::load();
+    let version = storage::usage()?.generation;
+    for i in 0..1000 {
+        settings::update(|s| s.brightness = (i % 7) as u8);
+        settings::save();
+    }
+    let log = erase_log();
+    assert_eq!(storage::usage()?.generation, version + 1000);
+    let sectors = log.iter().collect::<std::collections::BTreeSet<_>>();
+    println!(
+        "1000 updates with all sectors used, {} erases across {} sectors",
+        log.len(),
+        sectors.len()
+    );
+    assert!((1..=16).contains(&log.len()));
+    assert_eq!(sectors.len(), log.len().min((END - START) / 4096));
+    reboot();
+    settings::load();
+    assert_eq!(settings::get().custom_palette, [[[22; 128]; 3]; 3]);
+    assert_eq!(settings::get().brightness, (999 % 7) as u8);
+    Ok(())
+}
+
+#[test]
+fn erased_payload_is_verified_without_programming_ff() -> Result<()> {
+    reset();
+    storage::mount()?;
+    // The controller above rejects every all-FF Page Program. Check
+    // partial pages and the final one after a cold mount as well.
+    let bytes = vec![0xff; BLOCK - 16];
+    storage::write_atomic("/empty", &bytes)?;
+    reboot();
+    storage::mount()?;
+    let mut buffer = vec![0; bytes.len()];
+    assert_eq!(storage::read("/empty", &mut buffer)?, bytes.len());
+    assert_eq!(buffer, bytes);
+    let unchanged = ops();
+    storage::write_atomic("/empty", &bytes)?;
+    assert_eq!(ops(), unchanged);
+    Ok(())
+}
+
+#[test]
+fn page_aligned_append_recovers_after_a_torn_tag_or_lost_root_ack() -> Result<()> {
+    reset();
+    storage::mount()?;
+    // The base and one short entry occupy 240 logical bytes. On X
+    // and Mini this puts the next ROOT on a fresh confstore page.
+    let old = [0x11; 199];
+    let new = [0x22; 199];
+    storage::write_atomic("/a", &old)?;
+    let before = image();
+    let start = ops();
+    let generation = storage::usage()?.generation;
+    storage::write_atomic("/a", &new)?;
+    let count = ops() - start;
+    assert_eq!(count, if PRO { 2 } else { 3 });
+    let mut buffer = [0; 199];
+    for cut in 1..=count {
+        restore(&before, cut)?;
+        assert_eq!(storage::write_atomic("/a", &new), Err(Error::Io));
+        reboot();
+        storage::mount()?;
+        storage::read("/a", &mut buffer)?;
+        assert_eq!(buffer, old);
+        storage::write_atomic("/a", &new)?;
+        reboot();
+        storage::mount()?;
+        storage::read("/a", &mut buffer)?;
+        assert_eq!(buffer, new);
+    }
+
+    restore(&before, usize::MAX)?;
+    NOR.with_borrow_mut(|n| n.lose_commit_ack = true);
+    assert_eq!(storage::write_atomic("/a", &new), Err(Error::Io));
+    assert_eq!(storage::used(), Err(Error::NotMounted));
+    let issued = ops();
+    storage::mount()?;
+    assert_eq!(storage::usage()?.generation, generation + 1);
+    storage::write_atomic("/a", &new)?;
+    assert_eq!(ops(), issued);
+    storage::read("/a", &mut buffer)?;
+    assert_eq!(buffer, new);
     Ok(())
 }

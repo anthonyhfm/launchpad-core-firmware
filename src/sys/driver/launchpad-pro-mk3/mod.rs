@@ -3,16 +3,20 @@
 
 use crate::sys::driver::common::storage::ExtFlash;
 
+mod buttons;
+mod din;
 mod input_filter;
 pub mod led;
 mod map;
 mod runtime;
+mod strike;
 pub mod usb;
 use crate::app::{AppHost, AppId};
 use crate::sys::driver;
 use crate::sys::settings;
 use embassy_executor::Spawner;
 use embassy_stm32::Config;
+use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_stm32::rcc::{
     AHBPrescaler, APBPrescaler, Hse, HseMode, Pll, PllMul, PllPDiv, PllPreDiv, PllQDiv, PllRDiv,
     PllSource, Sysclk,
@@ -20,7 +24,7 @@ use embassy_stm32::rcc::{
 use embassy_stm32::time::Hertz;
 use static_cell::StaticCell;
 
-use self::runtime::RuntimeDriver;
+use self::runtime::{RuntimeDriver, Scan};
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -81,13 +85,21 @@ async fn main(_spawner: Spawner) {
     let initial_m0_firmware = runtime_driver.detect_m0_firmware_before_stream(900);
     let m0_start = embassy_time::Instant::now();
     while !runtime_driver.is_ready() && m0_start.elapsed().as_millis() < 1500 {
-        let _ = runtime_driver.poll();
+        let _ = runtime_driver.poll(Scan::Regular);
         embassy_time::Timer::after_millis(1).await;
     }
     if runtime_driver.is_ready() && initial_m0_firmware.kind != runtime::M0_FW_ROADRUNNER {
         runtime_driver.confirm_legacy_m0_firmware();
     }
 
+    // The 483 drives UART7 in both modes. PA7 selects what reaches
+    // the second jack, low for OUT 2 and high for hardware THRU.
+    let mut thru = Output::new(
+        p.PA7,
+        Level::from(settings::with(|s| s.midi.thru)),
+        Speed::Low,
+    );
+    din::init(p.UART4, p.PC11, p.PA0, p.UART7, p.PE8);
     usb::init_event_queues();
     usb::init();
 
@@ -102,6 +114,9 @@ async fn main(_spawner: Spawner) {
         ticker.next().await;
 
         app_host.service_usb(&mut ticker, |app_host| {
+            while let Some(event) = driver::common::din::read() {
+                app_host.route_midi_event(event);
+            }
             while let Some(event) = usb::dequeue_midi_event() {
                 app_host.route_midi_event(event);
             }
@@ -110,18 +125,36 @@ async fn main(_spawner: Spawner) {
 
             app_host.route_tick_event();
 
-            let m0_event = {
+            let m0_events = {
                 let now = embassy_time::Instant::now();
-                if now.duration_since(last_m0_poll).as_millis() >= 1 {
+                // While validating a project the surface only accepts
+                // releases. Still sample it once per digital contact scan,
+                // leaving time for a 49 KiB read before the next downbeat.
+                // MIDI and player ticks above keep their normal cadence.
+                let interval = if app_host.reading_project() { 4 } else { 1 };
+                if now.duration_since(last_m0_poll).as_millis() >= interval {
                     last_m0_poll = now;
-                    runtime_driver.poll()
+                    let mode = if app_host.sequencer_active() {
+                        Scan::Sequencer
+                    } else if app_host.current == AppId::Daw {
+                        Scan::Live
+                    } else {
+                        Scan::Regular
+                    };
+                    runtime_driver.poll(mode)
                 } else {
-                    None
+                    heapless::Vec::new()
                 }
             };
 
-            if let Some(event) = m0_event {
-                app_host.route_surface_event(event);
+            if !m0_events.is_empty() {
+                for event in m0_events {
+                    app_host.route_surface_event(event);
+                }
+                let route = settings::with(|s| s.midi.thru);
+                if thru.is_set_high() != route {
+                    thru.set_level(Level::from(route));
+                }
             }
             runtime_driver.leds_task();
         });

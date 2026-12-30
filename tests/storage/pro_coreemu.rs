@@ -75,10 +75,13 @@ fn main() {
     flash[END..].fill(0x5a);
     let mut m = boot(&bin, &flash);
     assert_eq!(&image(&m)[START..START + 4], b"ROOT");
-    assert_eq!(&image(&m)[START + 2048..START + 2052], b"ROOT");
+    // A clean boot writes only the first catalog header.
+    assert_eq!(&image(&m)[START + 16..END], &flash[START + 16..END]);
     let mut low = u32::MAX;
     let mut slowest = 0;
-    for i in 0..15u8 {
+    // At least one turn through every block even with multiple palette
+    // commits per block. Check both the initial fill and actual recycling.
+    for i in 0..24u8 {
         m.take_program_change();
         palette(&mut m, i % 3, Some(i + 20));
         let start = m.time_us();
@@ -96,6 +99,14 @@ fn main() {
         assert!(last > start);
         slowest = slowest.max(last - start);
         assert!(m.drain().contains(&[4, 32, 41, 81]));
+        if i == 14 {
+            let used = image(&m)[START..END]
+                .chunks_exact(2048)
+                .filter(|b| &b[..4] == b"ROOT")
+                .count();
+            assert!(used < 8, "catalog updates failed to share blocks");
+            println!("Pro 15 palette saves occupied {used} of 8 blocks");
+        }
     }
     let saved = image(&m).to_vec();
     assert_eq!(&saved[..0x6400], &flash[..0x6400]);
@@ -112,13 +123,13 @@ fn main() {
     let mut m = boot(&bin, &saved);
     assert_eq!(image(&m), saved);
     for slot in 0..3 {
-        verify_palette(&mut m, slot, 32 + slot);
+        verify_palette(&mut m, slot, 41 + slot);
     }
-    palette(&mut m, 2, Some(34));
+    palette(&mut m, 2, Some(43));
     advance(&mut m, 300);
     assert_eq!(image(&m), saved);
     println!(
-        "Pro 15 saves with USB traffic, lowest sampled SP {low:#x}, last write by {slowest} us, all palettes survived"
+        "Pro 24 saves with USB traffic, lowest sampled SP {low:#x}, last write by {slowest} us, all palettes survived"
     );
     let nm = Command::new("arm-none-eabi-nm")
         .arg("target/thumbv7m-none-eabi/release/core")

@@ -7,17 +7,21 @@ mod protocol;
 use super::daw::fader::{Bank, indices};
 use super::performance::apply_velocity_curve;
 use super::{AftertouchEvent, App, MidiEvent, MidiPort, SurfaceEvent};
+#[cfg(components_keyboard)]
+use crate::driver;
 use crate::{
-    driver,
     sys::{led, settings},
     utils::device::is_grid,
 };
 use files::Pair;
 use protocol::{PRO, Request};
 
+#[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+use super::live_midi::instrument as send;
+#[cfg(not(all(corefs, feature = "launchpad-pro-mk3")))]
 #[inline(never)]
 fn send(data: &[u8]) {
-    driver::send_midi(MidiPort::Midi, data);
+    crate::driver::send_midi(MidiPort::Midi, data);
 }
 
 fn index(xy: u8) -> Option<usize> {
@@ -44,6 +48,8 @@ impl Pad {
     // and stays independent of incoming MIDI feedback.
     #[cfg(components_keyboard)]
     const KEY: u8 = 0x0c;
+    #[cfg(feature = "launchpad-pro-mk3")]
+    const MASTER: u8 = 0x08;
     const PRESSURE: u8 = 0x10;
     const TOGGLE: u8 = 0x20;
     // A remotely activated CC toggle changes the next tap but does not
@@ -92,6 +98,8 @@ pub(super) struct Mode {
     recent: [[u8; 8]; 8],
     tick: u8,
     assigned: u8,
+    #[cfg(feature = "launchpad-pro-mk3")]
+    master_faders: u8,
 }
 
 impl Mode {
@@ -106,6 +114,8 @@ impl Mode {
         recent: [[0; 8]; 8],
         tick: 0,
         assigned: 0,
+        #[cfg(feature = "launchpad-pro-mk3")]
+        master_faders: 0,
     };
 
     fn set_fader(&mut self, i: usize, ch: u8, cc: u8, colour: u8, bipolar: bool) {
@@ -183,6 +193,8 @@ pub(super) fn transfer(current: u8, data: &[u8], poll: &mut dyn FnMut()) -> Opti
 
 pub(super) struct ComponentsApp {
     pub(super) slot: u8,
+    #[cfg(feature = "launchpad-pro-mk3")]
+    pub(super) masters: [u8; 8],
     pub(super) writing: bool,
     pending_load: bool,
     mode: Mode,
@@ -194,6 +206,8 @@ impl ComponentsApp {
     pub const fn new() -> Self {
         Self {
             slot: 0,
+            #[cfg(feature = "launchpad-pro-mk3")]
+            masters: [0; 8],
             writing: false,
             pending_load: false,
             mode: Mode::EMPTY,
@@ -252,6 +266,22 @@ impl ComponentsApp {
     }
 
     fn activate(&mut self) {
+        // Resolve only the Pro MK3 template's channel 127 (master) on
+        // activation. Reading back the original template remains lossless.
+        #[cfg(feature = "launchpad-pro-mk3")]
+        {
+            let channel = self.masters[self.slot as usize];
+            for pad in &mut self.mode.pads {
+                if pad.flags & Pad::MASTER != 0 {
+                    pad.status = (pad.status & 0xf0) | channel;
+                }
+            }
+            for i in 0..8 {
+                if self.mode.master_faders & (1 << i) != 0 {
+                    self.mode.channels[i] = channel;
+                }
+            }
+        }
         self.octave = 0;
         self.semitone = 0;
         for slot in 0..8 {

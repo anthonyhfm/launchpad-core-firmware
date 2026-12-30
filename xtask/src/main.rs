@@ -588,6 +588,63 @@ fn package(
     if release {
         cargo_args.push("--release");
     }
+    // The X and Mini share an 80 KiB application partition. Optimize the
+    // full image for size there, including drivers and instrument-grid.
+    if matches!(cfg.device, "lpx" | "mini") || (cfg.device == "lpp" && !release) {
+        let level = if release {
+            r#"profile.release.opt-level="z""#
+        } else {
+            r#"profile.dev.opt-level="z""#
+        };
+        cargo_args.extend(["--config", level]);
+    }
+    if release && matches!(cfg.device, "lpp" | "mk2" | "lppmk3") {
+        // Keep -O3. Limit unrolling and duplication of branch tails, and
+        // outline repeated Thumb instruction sequences during final LTO.
+        cargo_args[0] = "rustc";
+        cargo_args.push("--");
+        cargo_args.extend(
+            include_str!("../thumbv7m-release.flags")
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#')),
+        );
+    } else if cfg.device == "lpp" {
+        cargo_args.extend([
+            "--config",
+            r#"target.thumbv7m-none-eabi.rustflags=["-Clink-arg=--icf=all"]"#,
+        ]);
+    }
+    if matches!(cfg.device, "lpx" | "mini") {
+        if !release {
+            // Keep the debug ELF and symbols. Use the same code generation
+            // as release for these two devices. The standard dev image
+            // exceeds the application partition even with size optimization.
+            cargo_args.extend([
+                "--config",
+                "profile.dev.codegen-units=1",
+                "--config",
+                "profile.dev.incremental=false",
+                "--config",
+                "profile.dev.debug-assertions=false",
+                "--config",
+                "profile.dev.overflow-checks=false",
+            ]);
+        }
+        // Share constants and identical functions across callers and
+        // allocate registers across calls in the final LTO image. Keep
+        // short loop bodies together and limit duplication of epilogues
+        // and branch tails on the F401.
+        cargo_args.extend([
+            "--config",
+            concat!(
+                r#"target.thumbv7em-none-eabihf.rustflags=["-Clink-arg=--icf=all", "#,
+                r#""-Cllvm-args=--inline-threshold=36 --arm-promote-constant=true "#,
+                "--arm-promote-constant-max-size=256 --enable-ipra --disable-machine-licm ",
+                r#"--enable-shrink-wrap=false --disable-early-taildup"]"#,
+            ),
+        ]);
+    }
     run("cargo", &cargo_args, repo)?;
 
     let elf = repo

@@ -24,7 +24,6 @@ fn main() {
         if model.is_f1() {
             let mut flash = vec![0xff; model.flash_bytes()];
             flash[0x1e000..0x1e000 + wire.len()].copy_from_slice(&wire);
-            flash[0x1f800..0x1f804].copy_from_slice(b"CFW\0");
             m.power_on(&image, &[], false, Some(&flash)).unwrap();
         } else {
             let addr = if model == Model::ProMk3 {
@@ -97,6 +96,7 @@ fn main() {
             "led" => {
                 let i = args.next().unwrap().parse::<usize>().unwrap() * 3;
                 result.extend_from_slice(&m.leds()[i..i + 3]);
+                advance = args.next().map_or(0, |ms| ms.parse().unwrap());
             }
             "stack" => result.extend_from_slice(&low.to_le_bytes()),
             _ => panic!(),

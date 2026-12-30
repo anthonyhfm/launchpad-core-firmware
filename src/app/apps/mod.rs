@@ -11,7 +11,7 @@ use crate::storage;
 // rendering and starting a mode. USB app mutations invalidate the selection.
 fn visit(
     mut skip: u8,
-    mut f: impl FnMut(&[u8], &mut storage::Reader<'_>) -> bool,
+    f: &mut dyn FnMut(&[u8], &mut storage::Reader<'_>) -> bool,
 ) -> storage::Result<()> {
     storage::visit_files("/apps", |name, reader| {
         if !name.strip_suffix(b".capp").is_some_and(loader::id_valid) {
@@ -29,7 +29,7 @@ pub(super) fn colors(first: u8, out: &mut [u32]) -> bool {
     out.fill(0);
     let mut colors = out.iter_mut();
     let mut more = false;
-    let _ = visit(first, |_, reader| {
+    let _ = visit(first, &mut |_, reader| {
         let Some(color) = colors.next() else {
             more = true;
             return false;
@@ -73,7 +73,7 @@ impl Apps {
             return Err(storage::Error::Busy);
         }
         let mut result = Err(storage::Error::NotFound);
-        visit(index, |name, reader| {
+        visit(index, &mut |name, reader| {
             let mut path = [0; 6 + 32 + 5];
             let path = &mut path[..6 + name.len()];
             path[..6].copy_from_slice(b"/apps/");

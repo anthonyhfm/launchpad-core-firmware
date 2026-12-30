@@ -5,7 +5,6 @@ use super::performance::apply_velocity_curve;
 use super::{AftertouchEvent, App, AppId, MidiEvent, MidiPort, SurfaceEvent};
 use crate::utils::layout::grid_pad as index;
 use crate::{
-    driver,
     sys::{led, settings},
     utils::device::{Model, is_grid},
 };
@@ -26,7 +25,31 @@ const PRO: bool = cfg!(feature = "launchpad-pro");
 const OFF: u8 = 255;
 const PIANO: [u8; 12] = [51, 62, 52, 63, 53, 54, 65, 55, 66, 56, 67, 57];
 
-fn piano_key(pad: u8) -> Option<u8> {
+#[cfg(corefs)]
+pub(super) fn sequencer_scale(i: u8) -> &'static [u8] {
+    // Pro MK3 ordering. The original Pro starts with 24 other presets.
+    if i == 7 {
+        // The 483 sequencer exposes seven degrees here, omitting D.
+        return &[0, 3, 4, 5, 7, 9, 10];
+    }
+    if i == 13 {
+        return &[0, 1, 3, 6, 7, 8, 11];
+    }
+    let index = if PRO {
+        if i < 8 {
+            i + 24
+        } else if i == 15 {
+            15
+        } else {
+            i + 8
+        }
+    } else {
+        i
+    };
+    intervals(index as usize)
+}
+
+pub(super) fn piano_key(pad: u8) -> Option<u8> {
     const KEYS: [u8; 17] = {
         let mut keys = [OFF; 17];
         let mut i = 0;
@@ -71,12 +94,12 @@ pub struct NoteApp {
     grid: Grid,
     chord_octave: u8,
     pub(super) scale_only: bool,
-    root: u8,
-    scale: usize,
+    pub(super) root: u8,
+    pub(super) scale: usize,
     pub(super) config: NoteConfig,
     // LPX Programmer’s Reference pp. 27–28: width is per layout.
     #[cfg(not(feature = "launchpad-pro"))]
-    width: [u8; 2],
+    pub(super) width: [u8; 2],
     #[cfg(feature = "launchpad-pro")]
     controls: pro::Controls,
     octave: i16,
@@ -103,7 +126,14 @@ fn slot(pad: u8) -> usize {
 
 #[inline(never)]
 fn send(status: u8, n: u8, v: u8) {
-    driver::send_midi(MidiPort::Midi, &[status, n, v]);
+    instrument(&[status, n, v]);
+}
+
+#[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+use super::live_midi::instrument;
+#[cfg(not(all(corefs, feature = "launchpad-pro-mk3")))]
+fn instrument(data: &[u8]) {
+    crate::driver::send_midi(MidiPort::Midi, data);
 }
 
 impl NoteApp {
@@ -115,7 +145,11 @@ impl NoteApp {
             scale_only: false,
             root: 0,
             #[cfg(not(feature = "launchpad-pro"))]
-            width: [5, 1],
+            width: if cfg!(feature = "launchpad-pro-mk3") {
+                [5, 5]
+            } else {
+                [5, 1]
+            },
             #[cfg(feature = "launchpad-pro")]
             controls: pro::Controls::NEW,
             config: NoteConfig::DEFAULT,
@@ -225,7 +259,7 @@ impl NoteApp {
         send(status | self.config.channel, n, v)
     }
 
-    fn velocity(value: u8) -> u8 {
+    pub(super) fn velocity(value: u8) -> u8 {
         settings::with(|s| {
             if s.velocity_enabled == 0 {
                 127
@@ -238,24 +272,33 @@ impl NoteApp {
     fn play(&mut self, i: usize, pressed: bool, value: u8) {
         let velocity = if pressed { Self::velocity(value) } else { 0 };
         let layout = self.chord_mode.then(|| self.layout());
-        self.grid
-            .play(i, velocity, layout, self.config.channel, send);
+        self.grid.play::<{ cfg!(feature = "launchpad-pro-mk3") }>(
+            i,
+            velocity,
+            layout,
+            self.config.channel,
+            send,
+        );
         self.refresh(self.grid.pitches[i]);
     }
 
     #[inline(never)]
     fn silence(&mut self) {
         if self.pressure != 0 {
-            driver::send_midi(MidiPort::Midi, &[0xd0 | self.config.channel, 0]);
+            instrument(&[0xd0 | self.config.channel, 0]);
             self.pressure = 0;
         }
+        #[cfg(feature = "launchpad-pro-mk3")]
+        self.grid
+            .release_surface(self.chord_mode, self.config.channel, send);
+        #[cfg(not(feature = "launchpad-pro-mk3"))]
         self.grid.silence(self.config.channel, send);
     }
 }
 
 #[cfg(not(feature = "launchpad-pro"))]
 impl NoteApp {
-    fn set_channel(&mut self, channel: usize) {
+    pub(super) fn set_channel(&mut self, channel: usize) {
         self.config.channel = channel as u8;
         self.grid.remote.fill(0);
     }
@@ -284,13 +327,29 @@ impl NoteApp {
         grid_led(index(i), color);
     }
 
+    // On Pro MK3 the horizontal buttons change the shared key. The
+    // octave below C is local to Note and survives switching projects.
+    fn key_offset(&self) -> i16 {
+        if cfg!(feature = "launchpad-pro-mk3") {
+            self.transpose + self.root as i16
+        } else {
+            self.transpose
+        }
+    }
+
     fn navigation(&self) -> [bool; 4] {
         let base = 12 * self.octave + self.root as i16 + self.transpose;
         [
             self.octave < 10 && base <= 115,
             self.octave > 0,
-            self.transpose > -12,
-            self.transpose < 12 && base < 127,
+            self.key_offset() > -12,
+            self.key_offset()
+                < if cfg!(feature = "launchpad-pro-mk3") {
+                    11
+                } else {
+                    12
+                }
+                && base < 127,
         ]
     }
 
@@ -321,6 +380,12 @@ impl NoteApp {
                     1 => self.octave -= 1,
                     2 => self.transpose -= 1,
                     _ => self.transpose += 1,
+                }
+                #[cfg(feature = "launchpad-pro-mk3")]
+                if direction > 1 {
+                    let offset = self.key_offset();
+                    self.root = offset.rem_euclid(12) as u8;
+                    self.transpose = offset - self.root as i16;
                 }
                 self.draw();
             }
@@ -391,7 +456,7 @@ impl App for NoteApp {
             }
             2 => {
                 self.pressure = v;
-                driver::send_midi(MidiPort::Midi, &[0xd0 | self.config.channel, v]);
+                instrument(&[0xd0 | self.config.channel, v]);
             }
             _ => {}
         }

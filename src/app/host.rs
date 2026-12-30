@@ -11,16 +11,22 @@ use crate::app::{AftertouchEvent, App, AppId, MidiEvent, SurfaceEvent};
 use crate::sys::led;
 use crate::sys::midi::MidiPort;
 use crate::sys::rotation;
-#[cfg(not(feature = "no-setup-btn"))]
 use crate::sys::settings;
 use crate::sys::sysex;
 
 const SETUP_HOLD_TICKS: u16 = 500;
+#[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+const LIVE_APP: AppId = AppId::Daw;
+#[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+const LIVE_APP: AppId = AppId::Sequencer;
 #[cfg(feature = "no-setup-btn")]
 const SETUP_HOLD_BUTTON_INDEX: u8 = 95;
 #[cfg(not(feature = "no-setup-btn"))]
 const SETUP_BUTTON_INDEX: u8 = 0;
 
+// Keep the large instrument state last so that the dispatch fields
+// remain reachable with small Thumb offsets.
+#[cfg_attr(corefs, repr(C))]
 pub struct AppHost {
     pub current: AppId,
     previous_app: AppId,
@@ -32,7 +38,6 @@ pub struct AppHost {
     #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
     note: super::note::NoteApp,
     programmer: ProgrammerApp,
-    daw: DawApp,
     pending_host_switch: Option<AppId>,
     palette_editor: PaletteEditorApp,
     #[cfg(feature = "no-setup-btn")]
@@ -43,9 +48,22 @@ pub struct AppHost {
     setup_button_ticks: u16,
     #[cfg(not(feature = "no-setup-btn"))]
     setup_button_active: bool,
+    daw: DawApp,
+    #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+    sequencer: super::sequencer::Sequencer,
 }
 
 impl AppHost {
+    #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+    pub(crate) fn sequencer_active(&self) -> bool {
+        self.current == AppId::Daw && self.daw.seq_page()
+    }
+
+    #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+    pub(crate) fn reading_project(&self) -> bool {
+        self.daw.seq.reading()
+    }
+
     pub const fn new(current: AppId) -> Self {
         Self {
             current,
@@ -57,6 +75,8 @@ impl AppHost {
             #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
             note: super::note::NoteApp::new(),
             programmer: ProgrammerApp::new(),
+            #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+            sequencer: super::sequencer::Sequencer::NEW,
             daw: DawApp::new(),
             pending_host_switch: None,
             palette_editor: PaletteEditorApp::new(),
@@ -85,6 +105,8 @@ impl AppHost {
             AppId::Setup => &mut self.setup,
             AppId::Performance => &mut self.performance,
             AppId::Programmer => &mut self.programmer,
+            #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+            AppId::Sequencer => &mut self.sequencer,
             AppId::Daw => &mut self.daw,
             AppId::PaletteEditor => &mut self.palette_editor,
         }
@@ -104,8 +126,30 @@ impl AppHost {
     }
 
     pub fn init(&mut self) {
+        #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+        self.sequencer.init();
+        #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+        self.daw.seq.init();
         self.enter_current();
         self.apply_requested_app_switch();
+    }
+
+    // Only the Pro MK3 Live instrument may play under Setup.
+    #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+    fn setup_over_live(&self) -> bool {
+        self.previous_app == LIVE_APP && matches!(self.current, AppId::Setup | AppId::PaletteEditor)
+    }
+
+    #[cfg(all(corefs, feature = "components"))]
+    fn sequence(&mut self) -> &mut super::sequencer::Sequencer {
+        #[cfg(feature = "launchpad-pro-mk3")]
+        {
+            &mut self.daw.seq
+        }
+        #[cfg(not(feature = "launchpad-pro-mk3"))]
+        {
+            &mut self.sequencer
+        }
     }
 
     #[inline(never)]
@@ -122,6 +166,20 @@ impl AppHost {
         if self.current == AppId::Setup {
             self.note.config = self.setup.config.note;
         }
+        #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+        if app == AppId::Setup && self.current == LIVE_APP {
+            self.daw.open_setup();
+        } else {
+            if self.setup_over_live() && !matches!(app, AppId::Setup | AppId::PaletteEditor) {
+                if app != LIVE_APP {
+                    self.daw.seq.on_exit();
+                } else {
+                    self.daw.close_setup();
+                }
+            }
+            self.active_app_mut().on_exit();
+        }
+        #[cfg(not(all(corefs, feature = "launchpad-pro-mk3")))]
         self.active_app_mut().on_exit();
 
         self.current = app;
@@ -141,6 +199,20 @@ impl AppHost {
 
     #[inline(never)]
     pub fn route_surface_event(&mut self, event: SurfaceEvent) {
+        // On compact RGB models Session is reserved for the Setup hold gesture.
+        // The Setup timer clears setup_hold_active before its synthetic release.
+        #[cfg(all(corefs, feature = "no-setup-btn"))]
+        if self.current == AppId::Sequencer && event.index == SETUP_HOLD_BUTTON_INDEX {
+            if !event.pressed && self.setup_hold_active {
+                self.sequencer.on_surface(SurfaceEvent {
+                    pressed: true,
+                    ..event
+                });
+            }
+            self.handle_setup_hold_button(&event);
+            return;
+        }
+
         if event.index != 0 {
             let mut canonical_event = event;
             canonical_event.index = self.to_canonical_index(event.index);
@@ -166,6 +238,10 @@ impl AppHost {
     // DAW follows physical labels; Setup rotates only its main grid.
     #[inline(never)]
     fn to_canonical_index(&self, raw_index: u8) -> u8 {
+        #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+        if self.current == AppId::Sequencer {
+            return rotation::to_canonical_grid_only(raw_index);
+        }
         #[cfg(not(feature = "launchpad-pro-mk3"))]
         if self.current == AppId::Chord {
             return rotation::to_canonical_grid_only(raw_index);
@@ -189,7 +265,29 @@ impl AppHost {
 
     #[inline(never)]
     pub fn route_midi_event(&mut self, event: MidiEvent) {
+        #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+        if self.setup_over_live() {
+            let keys = self.daw.seq_page();
+            self.daw.seq.clock(event, keys, false);
+        }
+        // Only the two Pro sequencers own the physical MIDI input.
+        #[cfg(all(corefs, any(feature = "launchpad-pro", feature = "launchpad-pro-mk3")))]
+        if event.port == MidiPort::Din {
+            #[cfg(feature = "launchpad-pro")]
+            if self.current == AppId::Sequencer {
+                self.sequencer.on_midi(event);
+            }
+            #[cfg(feature = "launchpad-pro-mk3")]
+            if self.current == AppId::Daw {
+                self.daw.on_midi(event);
+            }
+            return;
+        }
         if event.port == MidiPort::Daw {
+            #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+            if self.current == AppId::Daw && event.status >= 0xf8 {
+                self.daw.on_midi(event);
+            }
             if self.current == AppId::Daw && Self::handle_led_tempo_event(&event) {
                 return;
             }
@@ -199,12 +297,22 @@ impl AppHost {
 
         if self.current == AppId::Daw {
             #[cfg(feature = "components")]
-            if !self.daw.custom_page() || !Self::handle_led_tempo_event(&event) {
-                self.daw.on_midi(event);
+            {
+                let led_clock = self.daw.custom_page() && Self::handle_led_tempo_event(&event);
+                // Pro MK3's background sequencer also consumes the clock.
+                if cfg!(feature = "launchpad-pro-mk3") || !led_clock {
+                    self.daw.on_midi(event);
+                }
             }
             return;
         }
 
+        #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+        if self.current == AppId::Sequencer {
+            self.sequencer.on_midi(event);
+            Self::handle_led_tempo_event(&event);
+            return;
+        }
         if Self::handle_led_tempo_event(&event) {
             return;
         }
@@ -231,12 +339,18 @@ impl AppHost {
     /// The flash driver can borrow the same tick during long erases. Advance
     /// the main ticker too so completed ticks are not replayed after commit.
     #[cfg(feature = "components")]
+    #[inline(never)]
     pub fn service_usb(
         &mut self,
         ticker: &mut embassy_time::Ticker,
         mut tick: impl FnMut(&mut Self),
     ) {
         tick(self);
+        #[cfg(corefs)]
+        if self.sequence().pending_transfer() {
+            self.service_project(ticker, &mut tick);
+            return;
+        }
         while let Some(message) = crate::driver::common::usb::dequeue_sysex_message() {
             if self.receive_sysex(
                 message.port,
@@ -246,6 +360,104 @@ impl AppHost {
             ) {
                 break;
             }
+        }
+    }
+
+    // A project and catalog together use much of the F103 stack. Start
+    // the write here after returning from USB, DIN and surface handlers.
+    #[cfg(all(corefs, not(feature = "components")))]
+    pub(crate) fn flush_project(
+        &mut self,
+        sysex: &mut crate::driver::common::usb::midi::SysexReceiver,
+    ) -> bool {
+        self.sequencer.pending_transfer() && self.commit_project(sysex)
+    }
+
+    #[cfg(all(corefs, not(feature = "components")))]
+    #[inline(never)]
+    fn commit_project(
+        &mut self,
+        sysex: &mut crate::driver::common::usb::midi::SysexReceiver,
+    ) -> bool {
+        use embassy_time::{Duration, Instant};
+        let active = self.current == LIVE_APP;
+        let mut last = Instant::now();
+        let mut job = super::sequencer::Transfer::NEW;
+        self.sequencer.prepare_transfer(&mut job);
+        let result = job.run(&mut || {
+            if !active {
+                return;
+            }
+            let now = Instant::now();
+            let period = Duration::from_millis(1);
+            while now.duration_since(last) >= period {
+                last += period;
+                self.sequencer.tick_player(false);
+            }
+            crate::driver::common::usb::drain_performance(sysex, |event| {
+                self.sequencer.clock(event, true, false)
+            });
+            #[cfg(feature = "launchpad-pro")]
+            while let Some(event) = crate::driver::common::din::read() {
+                self.sequencer.clock(event, true, false);
+            }
+        });
+        self.sequencer.finish_transfer(&job, result);
+        if self.current == LIVE_APP {
+            self.sequencer.draw();
+        }
+        result != Ok(false)
+    }
+
+    // Keep the transfer's staging image off the ordinary tick stack.
+    // As with Components transfers, run ticks between NOR operations and
+    // advance the Embassy deadline so no clock is emitted twice.
+    #[cfg(all(corefs, feature = "components"))]
+    #[inline(never)]
+    fn service_project(
+        &mut self,
+        ticker: &mut embassy_time::Ticker,
+        tick: &mut impl FnMut(&mut Self),
+    ) {
+        use embassy_time::{Duration, Instant};
+        let mut last = Instant::now();
+        // Fill a single stack buffer in place. Returning the image by
+        // value can cost a second 6 KiB on X and 49 KiB on Pro MK3.
+        let mut job = super::sequencer::Transfer::NEW;
+        self.sequence().prepare_transfer(&mut job);
+        // A Custom Mode selected during a save must wait to read its file.
+        self.daw.components.writing = true;
+        let result = job.run(&mut || {
+            let now = Instant::now();
+            let period = Duration::from_millis(1);
+            while now.duration_since(last) >= period {
+                last += period;
+                tick(self);
+            }
+        });
+        ticker.reset_at(last);
+        self.sequence().finish_transfer(&job, result);
+        // Setup is accessible even while a long save owns the volume.
+        // Retry any settings write and refresh the app list now that we
+        // can access coreFS again. A Save As can finish after leaving Live.
+        settings::retry_deferred();
+        if self.current == AppId::Setup {
+            self.setup.refresh_modes();
+        }
+        #[cfg(feature = "launchpad-pro-mk3")]
+        if self.current != LIVE_APP && !self.setup_over_live() {
+            self.daw.seq.remember(true);
+        }
+        let visible = self.current == AppId::Daw && self.daw.custom_page();
+        self.daw
+            .components
+            .complete(super::components::Transfer::Handled, visible);
+        #[cfg(feature = "launchpad-pro-mk3")]
+        let visible = self.sequencer_active();
+        #[cfg(not(feature = "launchpad-pro-mk3"))]
+        let visible = self.current == LIVE_APP;
+        if visible {
+            self.sequence().draw();
         }
     }
 
@@ -342,6 +554,10 @@ impl AppHost {
         #[cfg(corefs)]
         self.apps.service.expire();
         led::tick();
+        #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+        if self.setup_over_live() {
+            self.daw.setup_tick();
+        }
         self.active_app_mut().on_tick();
         self.apply_requested_app_switch();
     }
@@ -388,6 +604,13 @@ impl AppHost {
         let selected = self.setup.finish_setup();
         let pending = self.pending_host_switch.take();
         let app = selected.or(pending).unwrap_or(self.previous_app);
+        #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+        let defer = app == LIVE_APP && self.setup_over_live() && self.daw.seq.defer_settings();
+        #[cfg(not(all(corefs, feature = "launchpad-pro-mk3")))]
+        let defer = false;
+        if !defer {
+            settings::save();
+        }
         #[cfg(corefs)]
         if let AppId::Custom(index) = app
             && self.apps.load(index).is_err()

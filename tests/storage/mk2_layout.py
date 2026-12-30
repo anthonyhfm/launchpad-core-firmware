@@ -14,6 +14,10 @@ OUT = Path("target/mk2-test")
 BUILD = Path("build/mk2")
 LOWER = 50 * 1024
 UPPER = 48 * 1024
+RUSTC_FLAGS = [
+    line.strip() for line in Path("xtask/thumbv7m-release.flags").read_text().splitlines()
+    if line.strip() and not line.lstrip().startswith("#")
+]
 
 
 def link(work, section, size, *, overflow=False):
@@ -31,7 +35,9 @@ pub static FILL: [u8; {size}] = [0x55; {size}];
     )
     result = subprocess.run(
         ["cargo", "rustc", "--bin", "core", "--target", TARGET, "--release",
-         "--no-default-features", "--features", "launchpad-mk2", "--",
+         # Size the fixture against the same image as xtask package mk2.
+         "--no-default-features", "--features", "launchpad-mk2",
+         "--", *RUSTC_FLAGS,
          "-C", f"link-arg={obj}", "-C", "link-arg=--undefined=FILL",
          f"--emit=link={elf}"],
         text=True, stderr=subprocess.PIPE,

@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
-pub mod apptrait;
 #[cfg(corefs)]
 mod apps;
+pub mod apptrait;
 pub mod boot;
 #[cfg(feature = "components")]
 mod components;
 pub mod daw;
 pub mod events;
 pub mod host;
+#[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+mod live_midi;
 #[cfg(feature = "melodic")]
 mod note;
 pub mod palette_editor;
 pub mod performance;
 pub mod programmer;
+#[cfg(corefs)]
+mod sequencer;
 pub mod setup;
 
 pub use crate::sys::midi::MidiPort;
@@ -35,6 +39,8 @@ pub enum AppId {
     Scale,
     #[cfg(not(feature = "launchpad-pro-mk3"))]
     Chord,
+    #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+    Sequencer,
     Daw,
     PaletteEditor,
     #[cfg(corefs)]

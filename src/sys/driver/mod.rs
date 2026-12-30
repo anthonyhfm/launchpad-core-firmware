@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
+use crate::sys::midi::MidiPort;
 use core::cell::UnsafeCell;
 use core::mem;
-use crate::sys::midi::MidiPort;
 
 pub mod common;
 
@@ -177,6 +177,10 @@ pub fn with<R>(f: impl FnOnce(&mut dyn Driver) -> R) -> Option<R> {
     DRIVER.with(f)
 }
 
+#[cfg_attr(
+    any(feature = "launchpad-x", feature = "launchpad-mini-mk3"),
+    inline(never)
+)]
 pub fn set_rgb_led(index: u8, r: u8, g: u8, b: u8) {
     let _ = with(|driver| driver.set_rgb_led(index, r, g, b));
 }
@@ -186,16 +190,13 @@ pub fn set_led_raw(index: u8, r: u8, g: u8, b: u8) {
 }
 
 pub fn set_led(index: u8, color: u32) {
-    let _ = with(|driver| {
-        driver.set_rgb_led(
-            index,
-            ((color >> 18) & 0x3f) as u8,
-            ((color >> 10) & 0x3f) as u8,
-            ((color >> 2) & 0x3f) as u8,
-        )
-    });
+    set_rgb_led(
+        index,
+        ((color >> 18) & 63) as u8,
+        ((color >> 10) & 63) as u8,
+        ((color >> 2) & 63) as u8,
+    );
 }
-
 pub fn fill(color: u32) {
     let _ = with(|driver| driver.fill(color));
 }
@@ -208,7 +209,16 @@ pub fn set_brightness(brightness: u8) {
     let _ = with(|driver| driver.set_brightness(brightness));
 }
 
-#[cfg_attr(feature = "launchpad-mk2", inline(never))]
+// Share the driver dispatch for sequencer clocks, chords and controls
+// on targets with small application partitions.
+#[cfg_attr(
+    any(
+        feature = "launchpad-mk2",
+        feature = "launchpad-x",
+        feature = "launchpad-mini-mk3"
+    ),
+    inline(never)
+)]
 pub fn send_midi(port: MidiPort, data: &[u8]) {
     let _ = with(|driver| driver.send_midi(port, data));
 }

@@ -19,13 +19,6 @@ fn scan_row(slot: u8) -> u8 {
 }
 
 const ROW_MASK: [u16; 4] = [1 << 0, 1 << 1, 1 << 2, 1 << 10];
-const MUX_SET_MASK: [u16; 8] = [
-    0x0000, 0x0020, 0x0040, 0x0060, 0x0080, 0x00a0, 0x00c0, 0x00e0,
-];
-const MUX_RESET_MASK: [u16; 8] = [
-    0x00e0, 0x00c0, 0x00a0, 0x0080, 0x0060, 0x0040, 0x0020, 0x0000,
-];
-
 pub struct Grid {
     scan_slot: u8,
     mux_bank: u8,
@@ -78,8 +71,10 @@ impl Grid {
 
         gpio_reset_c(1 << 11);
         gpio_set_b((1 << 0) | (1 << 1) | (1 << 2) | (1 << 10));
-        gpio_reset_b(MUX_RESET_MASK[mux_bank as usize]);
-        gpio_set_b(MUX_SET_MASK[mux_bank as usize]);
+        // The three binary multiplexer inputs are PB5..PB7.
+        let pins = u16::from(mux_bank) << 5;
+        gpio_reset_b(pins ^ (7 << 5));
+        gpio_set_b(pins);
 
         self.active_mux_bank = mux_bank;
         self.mux_bank = (mux_bank + 1) & 0x07;
@@ -177,14 +172,11 @@ fn flip_index(index: u8) -> u8 {
     (index % 10) + (9 - (index / 10)) * 10
 }
 
-const SIDE_INPUT_LUT: [u16; 16] = [
-    0x0000, 0x0001, 0x0010, 0x0011, 0x0100, 0x0101, 0x0110, 0x0111, 0x1000, 0x1001, 0x1010, 0x1011,
-    0x1100, 0x1101, 0x1110, 0x1111,
-];
-
 fn sample_side_inputs() -> u16 {
-    let idr = (pac::GPIOC.idr().read().0 & 0x0F) as usize;
-    SIDE_INPUT_LUT[idr]
+    // PC0..3 sample the four buttons. Spread them to bits 0, 4, 8, 12.
+    let bits = pac::GPIOC.idr().read().0 & 15;
+    let pairs = (bits | bits << 6) & 0x303;
+    ((pairs | pairs << 3) & 0x1111) as u16
 }
 
 fn init_led_hardware() {
@@ -196,18 +188,35 @@ fn init_led_hardware() {
         pac::RCC.apb1enr().modify(|w| w.set_spi3en(true));
     });
 
-    configure_gpio_af_c(10, 6);
-    configure_gpio_af_c(12, 6);
-
-    for pin in [0, 1, 2, 5, 6, 7, 10] {
-        configure_gpio_output_b(pin);
+    // Configure the rows, multiplexer and LED SPI together. Leave
+    // PB12..PB15 to the independent flash bus.
+    const fn pin_fields(pins: &[u8]) -> u32 {
+        let mut fields = 0;
+        let mut i = 0;
+        while i < pins.len() {
+            fields |= 1 << (2 * pins[i]);
+            i += 1;
+        }
+        fields
     }
-    for pin in [7, 8, 9, 11] {
-        configure_gpio_output_c(pin);
-    }
-    for pin in [0, 1, 2, 3] {
-        configure_gpio_input_c(pin);
-    }
+    const B_OUT: u32 = pin_fields(&[0, 1, 2, 5, 6, 7, 10]);
+    const C_OUT: u32 = pin_fields(&[7, 8, 9, 11]);
+    const C_SPI: u32 = pin_fields(&[10, 12]);
+    const B_MASK: u32 = B_OUT * 3;
+    const C_MASK: u32 = (C_OUT | C_SPI) * 3;
+    pac::GPIOB.moder().modify(|w| w.0 = (w.0 & !B_MASK) | B_OUT);
+    pac::GPIOB.ospeedr().modify(|w| w.0 |= B_MASK);
+    pac::GPIOB.pupdr().modify(|w| w.0 &= !B_MASK);
+    // PC0..3 sample the four side buttons. PC10 and PC12 use AF6.
+    pac::GPIOC.afr(1).modify(|w| {
+        w.set_afr(2, 6);
+        w.set_afr(4, 6);
+    });
+    pac::GPIOC
+        .moder()
+        .modify(|w| w.0 = (w.0 & !(C_MASK | 0xff)) | C_OUT | (C_SPI << 1));
+    pac::GPIOC.ospeedr().modify(|w| w.0 |= C_MASK);
+    pac::GPIOC.pupdr().modify(|w| w.0 &= !(C_MASK | 0xff));
 
     gpio_set_b((1 << 0) | (1 << 1) | (1 << 2) | (1 << 10));
     gpio_set_c((1 << 7) | (1 << 8) | (1 << 9));
@@ -221,56 +230,6 @@ fn init_led_hardware() {
         w.set_br(pac::spi::vals::Br::DIV8);
     });
     pac::SPI3.cr1().modify(|w| w.set_spe(true));
-}
-
-#[inline(never)]
-fn configure_gpio_af_c(pin: usize, af: u8) {
-    pac::GPIOC
-        .moder()
-        .modify(|w| w.set_moder(pin, pac::gpio::vals::Moder::ALTERNATE));
-    pac::GPIOC
-        .ospeedr()
-        .modify(|w| w.set_ospeedr(pin, pac::gpio::vals::Ospeedr::VERY_HIGH_SPEED));
-    pac::GPIOC
-        .pupdr()
-        .modify(|w| w.set_pupdr(pin, pac::gpio::vals::Pupdr::FLOATING));
-    pac::GPIOC.afr(pin / 8).modify(|w| w.set_afr(pin % 8, af));
-}
-
-#[inline(never)]
-fn configure_gpio_output_b(pin: usize) {
-    pac::GPIOB
-        .moder()
-        .modify(|w| w.set_moder(pin, pac::gpio::vals::Moder::OUTPUT));
-    pac::GPIOB
-        .ospeedr()
-        .modify(|w| w.set_ospeedr(pin, pac::gpio::vals::Ospeedr::VERY_HIGH_SPEED));
-    pac::GPIOB
-        .pupdr()
-        .modify(|w| w.set_pupdr(pin, pac::gpio::vals::Pupdr::FLOATING));
-}
-
-#[inline(never)]
-fn configure_gpio_output_c(pin: usize) {
-    pac::GPIOC
-        .moder()
-        .modify(|w| w.set_moder(pin, pac::gpio::vals::Moder::OUTPUT));
-    pac::GPIOC
-        .ospeedr()
-        .modify(|w| w.set_ospeedr(pin, pac::gpio::vals::Ospeedr::VERY_HIGH_SPEED));
-    pac::GPIOC
-        .pupdr()
-        .modify(|w| w.set_pupdr(pin, pac::gpio::vals::Pupdr::FLOATING));
-}
-
-#[inline(never)]
-fn configure_gpio_input_c(pin: usize) {
-    pac::GPIOC
-        .moder()
-        .modify(|w| w.set_moder(pin, pac::gpio::vals::Moder::INPUT));
-    pac::GPIOC
-        .pupdr()
-        .modify(|w| w.set_pupdr(pin, pac::gpio::vals::Pupdr::FLOATING));
 }
 
 fn spi3_transfer_8(tx: &[u8]) {

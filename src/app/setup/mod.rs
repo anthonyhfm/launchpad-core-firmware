@@ -7,6 +7,8 @@ pub mod page;
 mod page_config;
 pub mod page_init;
 pub mod page_leds;
+#[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+mod page_midi;
 
 #[cfg(feature = "pressure-sensitive")]
 pub mod page_aftertouch;
@@ -24,7 +26,6 @@ use crate::app::setup::page_leds::LedsPage;
 #[cfg(not(feature = "launchpad-pro-mk3"))]
 use crate::driver;
 use crate::sys::led;
-use crate::sys::settings;
 
 #[cfg(feature = "pressure-sensitive")]
 use crate::app::setup::page_aftertouch::AftertouchPage;
@@ -76,6 +77,8 @@ impl SetupApp {
             PageId::Velocity => self.velocity_page.on_enter(),
             #[cfg(feature = "pressure-sensitive")]
             PageId::Aftertouch => self.aftertouch_page.on_enter(),
+            #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+            PageId::Midi => page_midi::draw(),
         }
     }
 
@@ -87,6 +90,10 @@ impl SetupApp {
             69 => Some(PageId::Velocity),
             #[cfg(feature = "pressure-sensitive")]
             59 => Some(PageId::Aftertouch),
+            #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+            49 | 104 => Some(PageId::Midi),
+            #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+            102 => Some(PageId::Velocity),
             _ => None,
         }
     }
@@ -111,6 +118,12 @@ impl SetupApp {
         led::set_raw(69, 0x101014);
         #[cfg(feature = "pressure-sensitive")]
         led::set_raw(59, 0x101014);
+        #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+        {
+            led::set_raw(49, 0x101014);
+            led::set_raw(102, 0x3d3d3d);
+            led::set_raw(104, 0x3d3d3d);
+        }
 
         #[cfg(feature = "no-setup-btn")]
         led::pulse_raw(95, 0xff0000);
@@ -133,9 +146,15 @@ impl SetupApp {
             .apps_changed(visible && self.page == PageId::Init);
     }
 
+    #[cfg(all(corefs, feature = "components"))]
+    pub(super) fn refresh_modes(&mut self) {
+        if self.page == PageId::Init {
+            self.init_page.on_enter();
+        }
+    }
+
     pub fn finish_setup(&mut self) -> Option<AppId> {
         led::clear();
-        settings::save();
         self.init_page.take_selected_mode()
     }
 }
@@ -166,6 +185,8 @@ impl App for SetupApp {
             PageId::Velocity => self.velocity_page.on_surface(event),
             #[cfg(feature = "pressure-sensitive")]
             PageId::Aftertouch => self.aftertouch_page.on_surface(event),
+            #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+            PageId::Midi => page_midi::input(event),
         }
     }
 
@@ -190,11 +211,9 @@ impl App for SetupApp {
             return;
         }
 
-        if event.index % 10 == 9 && event.pressed {
-            let Some(page) = Self::page_for_button(event.index) else {
-                return;
-            };
-
+        if event.pressed
+            && let Some(page) = Self::page_for_button(event.index)
+        {
             self.page = page;
             self.redraw_current_page();
             return;

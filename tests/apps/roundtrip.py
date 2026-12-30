@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Anthony Hofmeister
+
 import io
 import json
 import subprocess
@@ -100,36 +102,33 @@ def run(emu, profile, legacy):
         tap(pad)
         return tap(setup)
 
+    def catalog_color(pad):
+        if model not in ("mk2", "lpx"):
+            return command("led", pad)
+        # CoreEMU integrates multiplexed LED exposure over time. On X the
+        # same pad alternates between 52 and 53 blue, and the MK2 scans
+        # have a larger spread. Compare samples from several PWM cycles.
+        count = 192 if model == "mk2" else 48
+        samples = [command("led", pad, 3)[:3] for _ in range(count)]
+        return tuple(sum(channel) / len(samples) for channel in zip(*samples))
+
     model = profile["model"]
     setup = 100 if model in ("lpp", "lppmk3") else 95
-    first = {"lppmk3": 21, "lpx": 22}.get(model, 31)
-    second = first + 1
+    first, second = {"lppmk3": (21, 22), "lpx": (23, 31)}.get(model, (32, 33))
     assert exchange(CAPABILITY, PREFIX + b"\x03")[12] & 32
     client = Client(exchange)
     info = client.info()
     print(model, info, flush=True)
     assert info == dict(profile, mounted=True, abi=1, running=False)
     if legacy:
-        groups = [
-            ("settings/system", bytes([3, 4, 1]) + (legacy[1169:] if model == "mk2" else b"")),
-            ("settings/velocity", bytes([1, 2]) + (b"" if model == "mk2" else legacy[1169:])),
-            ("settings/aftertouch", bytes([1, 2])),
-        ]
-        for i in range(3):
-            start = 17 + 384 * i
-            groups.append((f"palettes/{i}", legacy[start : start + 384]))
-        for boot in range(2):
-            assert client.read("/.migrated") == b"CoreFW\x01"
-            for group, (name, data) in enumerate(groups):
-                body = bytes([group, 1]) + data
-                assert client.read(f"/{name}.bin") == body + pack("<I", crc32(body))
-            if boot == 0:
-                assert client.install(GLOW)["status"] == "INSTALLED"
-                gen = client.usage()["generation"]
-                command("reboot")
-        assert client.usage()["generation"] == gen
+        assert client.usage()["generation"] == 1
+        assert not list(client.list())
+        assert client.install(GLOW)["status"] == "INSTALLED"
+        command("reboot")
         assert client.read("/apps/glow.capp") == GLOW
-        print(model, "legacy settings, palettes and app survived reboot", flush=True)
+        for path in ["/.migrated", "/.legacy", "/settings", "/palettes"]:
+            expect("NOT_FOUND", lambda: client.stat(path))
+        print(model, "ignored old settings and kept the new app across reboot", flush=True)
         return
     assert cli("--check")["status"] == "OK"
     assert not [e for e in client.list() if e["name"] == "apps"]
@@ -163,7 +162,8 @@ def run(emu, profile, legacy):
         )
     enter_setup()
     assert not any(command("led", first))
-    assert not any(command("led", 32))
+    assert not any(command("led", 24))
+    assert not any(command("led", second))
     assert cli()["status"] == "INSTALLED"
     assert not any(command("led", second))
     tap(setup)
@@ -238,7 +238,7 @@ def run(emu, profile, legacy):
     assert client.install(updated)["status"] == "INSTALLED"
     assert client.read("/apps/probe.capp") == updated
     button(11, False)
-    rgb = command("led", second)
+    rgb = catalog_color(second)
     assert rgb[2] > rgb[1] > rgb[0], rgb
     assert bytes([176, 41, 1]) in launch(second)
     assert bytes([176, 42, 1]) in tap(44)
@@ -248,9 +248,8 @@ def run(emu, profile, legacy):
     # The second mode has moved forward. Never start it implicitly.
     button(11, False)
     assert not any(command("led", second))
-    moved = command("led", first)
-    # MK2 samples of the same colour on different pads vary by one PWM step.
-    tolerance = 1 if model == "mk2" else 0
+    moved = catalog_color(first)
+    tolerance = {"mk2": 1, "lpx": 0.5}.get(model, 0)
     assert all(abs(a - b) <= tolerance for a, b in zip(moved, rgb)), (moved, rgb)
     tap(setup)
     assert not client.info()["running"]
@@ -297,12 +296,24 @@ def run(emu, profile, legacy):
     assert client.read("/apps/glow.capp") == full
     command("reboot")
     enter_setup()
+    if model != "lppmk3":
+        # Switching straight from a dirty sequencer into the largest
+        # guest has to leave room for both the save and the app's RAM.
+        launch(22 if model == "lpx" else 31)
+        button(11, True)
+        tap(81)
+        button(11, False)
+        enter_setup()
     idle = command("led", first)
     assert idle[1] > idle[2] > idle[0], idle
     tap(first)
     assert command("led", first)[1] > idle[1]
     tap(setup)
     assert client.info()["running"]
+    if model != "lppmk3":
+        project = client.read("/seq00")
+        assert len(project) == 239 and project[:4] == b"SEQ\x02"
+        assert project[-6:] == bytes([0, 0, 48, 96, 6, 7])
     # Exercise the largest catalog stack frames while guest RAM is occupied.
     assert client.stat("/apps/glow.capp")["size"] == len(full)
     assert len(list(client.list("/apps"))) == 1

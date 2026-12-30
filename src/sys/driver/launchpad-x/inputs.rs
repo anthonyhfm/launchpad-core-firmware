@@ -10,9 +10,6 @@ use crate::sys::settings;
 // Hardware Definitions
 // ----------------------------
 
-/// Size of the physical 10x10 pad layout mapping table.
-const LP_LED_COUNT: usize = 100;
-
 /// Total 8x8 FSR pressure sensors
 const LP_GRID_SENSOR_COUNT: usize = 64;
 
@@ -80,14 +77,22 @@ const LP_AFTER_FLOOR_16: u32 = 0x2222;
 const LP_VELOCITY_FLOOR_NORM: u16 = 300;
 const LP_VELOCITY_GAIN_NUM: u32 = 140;
 
-const PAD_SCAN_MAP: [u8; LP_LED_COUNT] = [
-    0xff, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0xff, 0xff, 0x00, 0x08, 0x10, 0x18, 0x01,
-    0x09, 0x11, 0x19, 0x88, 0xff, 0x20, 0x28, 0x30, 0x38, 0x21, 0x29, 0x31, 0x39, 0x89, 0xff, 0x02,
-    0x0a, 0x12, 0x1a, 0x03, 0x0b, 0x13, 0x1b, 0x8a, 0xff, 0x22, 0x2a, 0x32, 0x3a, 0x23, 0x2b, 0x33,
-    0x3b, 0x8b, 0xff, 0x04, 0x0c, 0x14, 0x1c, 0x05, 0x0d, 0x15, 0x1d, 0x8c, 0xff, 0x24, 0x2c, 0x34,
-    0x3c, 0x25, 0x2d, 0x35, 0x3d, 0x8d, 0xff, 0x06, 0x0e, 0x16, 0x1e, 0x07, 0x0f, 0x17, 0x1f, 0x8e,
-    0xff, 0x26, 0x2e, 0x36, 0x3e, 0x27, 0x2f, 0x37, 0x3f, 0x8f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff,
+// Hardware scan order to Launchpad coordinates. Each row is one
+// multiplexer bank, with its eight ADC channels from left to right.
+#[rustfmt::skip]
+const SENSOR_NOTES: [u8; LP_GRID_SENSOR_COUNT] = [
+    81, 85, 61, 65, 41, 45, 21, 25,
+    82, 86, 62, 66, 42, 46, 22, 26,
+    83, 87, 63, 67, 43, 47, 23, 27,
+    84, 88, 64, 68, 44, 48, 24, 28,
+    71, 75, 51, 55, 31, 35, 11, 15,
+    72, 76, 52, 56, 32, 36, 12, 16,
+    73, 77, 53, 57, 33, 37, 13, 17,
+    74, 78, 54, 58, 34, 38, 14, 18,
+];
+// The digital inputs cover the top row, then the right edge.
+const SIDE_NOTES: [u8; LP_SIMPLE_BTN_COUNT] = [
+    91, 92, 93, 94, 95, 96, 97, 98, 89, 79, 69, 59, 49, 39, 29, 19,
 ];
 
 #[derive(Clone, Copy)]
@@ -117,8 +122,6 @@ pub struct Inputs {
     grid_off_count: [u8; LP_GRID_SENSOR_COUNT],
     grid_release_holdoff: [u8; LP_GRID_SENSOR_COUNT],
     grid_after_cooldown: [u8; LP_GRID_SENSOR_COUNT],
-    sensor_to_note: [u8; LP_GRID_SENSOR_COUNT],
-    simple_to_note: [u8; LP_SIMPLE_BTN_COUNT],
     queue: [Option<GridEvent>; LP_GRID_QUEUE_LEN],
     q_head: u8,
     q_tail: u8,
@@ -126,7 +129,7 @@ pub struct Inputs {
 
 impl Inputs {
     pub fn new() -> Self {
-        let mut this = Self {
+        Self {
             side_hist: [0; 4],
             side_stable: 0,
             adc_dma: [0; LP_ADC_CHANNELS],
@@ -146,23 +149,10 @@ impl Inputs {
             grid_off_count: [0; LP_GRID_SENSOR_COUNT],
             grid_release_holdoff: [0; LP_GRID_SENSOR_COUNT],
             grid_after_cooldown: [0; LP_GRID_SENSOR_COUNT],
-            sensor_to_note: [0xff; LP_GRID_SENSOR_COUNT],
-            simple_to_note: [0xff; LP_SIMPLE_BTN_COUNT],
             queue: [None; LP_GRID_QUEUE_LEN],
             q_head: 0,
             q_tail: 0,
-        };
-
-        for (index, &map) in PAD_SCAN_MAP.iter().enumerate() {
-            let note = idx_to_yx(index as u8);
-            if (map as usize) < LP_GRID_SENSOR_COUNT {
-                this.sensor_to_note[map as usize] = note;
-            } else if (map & 0xf0) == 0x80 {
-                this.simple_to_note[(map & 0x0f) as usize] = note;
-            }
         }
-
-        this
     }
 
     pub fn init_hardware(&mut self) {
@@ -311,8 +301,7 @@ impl Inputs {
     }
 
     fn service_pressure_foreground(&mut self) {
-        let press_threshold =
-            settings::with(|s| LP_PRESS_THRESHOLDS[s.pad_trigger_level as usize]);
+        let press_threshold = settings::with(|s| LP_PRESS_THRESHOLDS[s.pad_trigger_level as usize]);
         while self.pressure_dirty_mask != 0 {
             let bank = self.pressure_dirty_mask.trailing_zeros() as usize;
             self.pressure_dirty_mask &= !(1 << bank);
@@ -339,14 +328,9 @@ impl Inputs {
             return;
         }
 
-        for bit in 0..LP_SIMPLE_BTN_COUNT {
+        for (bit, &note) in SIDE_NOTES.iter().enumerate() {
             let mask = 1u16 << bit;
             if changed & mask == 0 {
-                continue;
-            }
-
-            let note = self.simple_to_note[bit];
-            if note == 0xff {
                 continue;
             }
 
@@ -468,10 +452,7 @@ impl Inputs {
             return;
         }
 
-        let note = self.sensor_to_note[sensor];
-        if note == 0xff {
-            return;
-        }
+        let note = SENSOR_NOTES[sensor];
 
         match kind {
             GridEventKind::Press => self.queue_event(GridEvent::Press { note, value }),
@@ -495,10 +476,6 @@ enum GridEventKind {
     Press,
     Release,
     Aftertouch,
-}
-
-fn idx_to_yx(index: u8) -> u8 {
-    (9 - (index / 10)) * 10 + (index % 10)
 }
 
 #[inline(always)]

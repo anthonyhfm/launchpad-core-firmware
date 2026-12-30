@@ -71,6 +71,7 @@ async fn main(_spawner: Spawner) {
     usb::init();
 
     let grid = GRID.init_with(grid::Grid::new);
+    din::init(p.USART3, p.PB11, p.PB10);
     let runtime_driver = RUNTIME_DRIVER.init_with(|| runtime::RuntimeDriver::new(grid));
     driver::install(runtime_driver);
     crate::storage::install(flash::Flash::new(p.FLASH));
@@ -97,6 +98,9 @@ async fn main(_spawner: Spawner) {
         }
 
         grid.tick_1khz_collect();
+        while let Some(event) = driver::common::din::read() {
+            app_host.route_midi_event(event);
+        }
 
         tick_200hz_divider = (tick_200hz_divider + 1) % 5;
         if tick_200hz_divider == 0 {
@@ -127,6 +131,11 @@ async fn main(_spawner: Spawner) {
             }
         }
 
+        if app_host.flush_project(sysex) {
+            // Single-bank flash stalled the task. Service queued input
+            // before the next tick instead of replaying stale MIDI clocks.
+            ticker.reset();
+        }
         settings::flush_requested();
 
         grid.tick_1khz_start();

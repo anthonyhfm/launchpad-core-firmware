@@ -375,7 +375,15 @@ impl Device {
             self.wait(2000);
         }
         self.press(setup, false);
-        assert_eq!(self.led(31), [0; 3]);
+        // Components templates never add apps to Setup. On Mini MK3
+        // the seven built-in modes already reach the third row.
+        if self.id == 13 {
+            let [r, g, b] = self.led(31);
+            assert!(r == 0 && g > 0 && b > g, "Sequencer at 31");
+            assert_eq!(self.led(32), [0; 3]);
+        } else {
+            assert_eq!(self.led(31), [0; 3]);
+        }
         assert_ne!(self.led(12), [0; 3]);
         self.tap(12);
         self.tap(setup);

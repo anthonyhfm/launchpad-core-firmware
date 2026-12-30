@@ -9,8 +9,10 @@ use crate::utils::device::Model;
 pub enum Command<'a> {
     Performance,
     Enable(bool),
+    #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+    PrintEnabled(bool),
     Query(u8),
-    Layout(u8, u8),
+    Layout(u8, u8, bool),
     Live(bool),
     LegacyChallenge([u8; 4]),
     LegacyQuit,
@@ -53,17 +55,30 @@ pub(super) fn decode_for_port(
             (0x00, [0x7e]) if matches!(model, Model::X | Model::MiniMk3) => {
                 Some(Command::Performance)
             }
+            #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+            (0x18, [v]) if model == Model::ProMk3 && port == MidiPort::Daw && *v <= 1 => {
+                Some(Command::PrintEnabled(*v != 0))
+            }
             (0x10, [v]) if *v <= 1 => Some(Command::Enable(*v != 0)),
             (0x00, []) => Some(Command::Query(cmd)),
             (0x01 | 0x10 | 0x14 | 0x0e, []) if model != Model::ProMk3 => Some(Command::Query(cmd)),
             (0x0e, [v]) if *v <= 1 => Some(Command::Live(*v == 0)),
-            (0x00, [layout, page, 0])
-                if model == Model::ProMk3 && valid_layout(model, *layout, *page) =>
+            (0x00, [layout, page, layer])
+                if model == Model::ProMk3
+                    && valid_layout(model, *layout, *page)
+                    && (*layer == 0 || (6..=16).contains(layout)) =>
             {
-                Some(Command::Layout(*layout, *page))
+                // Only bit 0 selects the Mute layer. Settings ignores it.
+                Some(Command::Layout(*layout, *page, *layer & 1 != 0))
+            }
+            #[cfg(all(feature = "launchpad-pro-mk3", feature = "components"))]
+            (0x00, [19, 0, _]) => Some(Command::Layout(19, 0, false)),
+            (0x00, [6..=16 | 19, _, _]) if model == Model::ProMk3 => {
+                // Out-of-range sequencer pages leave the layout unchanged.
+                Some(Command::Query(0))
             }
             (0x00, [layout]) if model != Model::ProMk3 && valid_layout(model, *layout, 0) => {
-                Some(Command::Layout(*layout, 0))
+                Some(Command::Layout(*layout, 0, false))
             }
             (0x01, [bank, orientation, entries @ ..])
                 if (*bank as usize) < profile::banks(model)
@@ -111,8 +126,8 @@ pub(super) fn decode_for_port(
                 Some(Command::LegacyLiveLayout(*layout))
             }
             (Model::Pro, 0x22, [3]) => Some(Command::Performance),
-            (Model::Pro, 0x22, [0]) => Some(Command::Layout(0, 0)),
-            (Model::Pro, 0x2c, [layout @ (2 | 3)]) => Some(Command::Layout(*layout, 0)),
+            (Model::Pro, 0x22, [0]) => Some(Command::Layout(0, 0, false)),
+            (Model::Pro, 0x2c, [layout @ (2 | 3)]) => Some(Command::Layout(*layout, 0, false)),
             #[cfg(feature = "launchpad-mk2")]
             (Model::Mk2, 0x14, [] | [_, 0..=1, _, ..]) if p.len() <= 252 => {
                 Some(Command::Scroll(p))
@@ -253,8 +268,8 @@ fn lights_valid(mut p: &[u8], max: usize) -> bool {
 fn valid_layout(model: Model, layout: u8, page: u8) -> bool {
     match model {
         Model::ProMk3 => match layout {
-            0 | 2 | 4 | 5 | 0x11 => page == 0,
-            1 | 7 | 0x0d => page < 4,
+            0 | 2 | 4 | 5 | 6 | 0x11 => page == 0,
+            1 | 7..=0x10 => page < 4, // Pro MK3 Programmer’s Reference, p. 7
             3 => page < 8,
             _ => false,
         },

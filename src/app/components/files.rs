@@ -64,7 +64,7 @@ impl Pair {
             if frame.len() > SYSEX_MAX_LEN {
                 return Err(Error::TooLarge);
             }
-            if frame == &pair[range.clone()] {
+            if old.is_none() && frame == [0xf7] {
                 return Ok(None);
             }
             Ok(Some(if first { [frame, right] } else { [left, frame] }))

@@ -10,10 +10,12 @@ use crate::sys::led;
 #[cfg(feature = "rgb-color")]
 use crate::sys::settings;
 
+pub(crate) const DAW_ACTIVE_COLOR: u32 = 0x00ff00;
+
 // App, selected colour, idle colour. The build determines which entries remain.
 pub(super) const MODES: &[(AppId, u32, u32)] = &[
     (AppId::Performance, 0x4000ff, 0x100040),
-    (AppId::Daw, 0x00ff00, 0x004000),
+    (AppId::Daw, DAW_ACTIVE_COLOR, 0x004000),
     (AppId::Programmer, 0xff4000, 0x401000),
     #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
     (AppId::Note, 0x0080ff, 0x002040),
@@ -21,6 +23,8 @@ pub(super) const MODES: &[(AppId, u32, u32)] = &[
     (AppId::Scale, 0xff0080, 0x400020),
     #[cfg(not(feature = "launchpad-pro-mk3"))]
     (AppId::Chord, 0xff8000, 0x402000),
+    #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+    (AppId::Sequencer, 0x00ceff, 0x003040),
 ];
 
 // Fill the three left columns from the bottom up, below the four-row title.

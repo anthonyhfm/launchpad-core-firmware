@@ -269,6 +269,10 @@ fn binary(data: &[u8], mode: &mut Mode) -> Option<()> {
             }
             mode.bank.horizontal = horizontal;
             mode.set_fader(i, channel, number, colour, behaviour & 1 != 0);
+            #[cfg(feature = "launchpad-pro-mk3")]
+            if ch == 127 {
+                mode.master_faders |= 1 << i;
+            }
             continue;
         }
         if behaviour > 2 {
@@ -296,6 +300,10 @@ fn binary(data: &[u8], mode: &mut Mode) -> Option<()> {
             off: if behaviour == 2 { on } else { off },
             ..Pad::EMPTY
         };
+        #[cfg(feature = "launchpad-pro-mk3")]
+        if ch == 127 {
+            mode.pads[i].flags |= Pad::MASTER;
+        }
     }
     Some(())
 }

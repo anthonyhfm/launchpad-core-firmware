@@ -439,8 +439,8 @@ fn daw_feedback_respects_chord_controls_and_invalid_layouts() {
             [144, 67, 98],
             [144, 63, 98],
             [128, 60, 0],
-            [128, 63, 0],
-            [128, 67, 0]
+            [128, 67, 0],
+            [128, 63, 0]
         ]
     );
 }

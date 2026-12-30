@@ -71,14 +71,14 @@ impl NoteApp {
                 OCTAVE[step]
             };
         }
-        if self.transpose != 0 {
-            let step = (16 * self.transpose.abs() / 12).min(15) as usize;
-            arrows[2 + (self.transpose > 0) as usize] =
-                if cfg!(feature = "launchpad-s-and-mini-common") {
-                    0xff0000 | ((step as u32 * 16) << 8)
-                } else {
-                    SEMITONE[step]
-                };
+        let key = self.key_offset();
+        if key != 0 {
+            let step = (16 * key.abs() / 12).min(15) as usize;
+            arrows[2 + (key > 0) as usize] = if cfg!(feature = "launchpad-s-and-mini-common") {
+                0xff0000 | ((step as u32 * 16) << 8)
+            } else {
+                SEMITONE[step]
+            };
         }
         #[cfg(not(feature = "launchpad-pro-mk3"))]
         led::set_raw(BUTTONS[0], NOTE);

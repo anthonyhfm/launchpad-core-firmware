@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Anthony Hofmeister
 
 use super::setup::SetupApp;
-use crate::{App, AppId, SurfaceEvent, color, led};
 #[cfg(not(feature = "launchpad-x"))]
 use crate::settings;
+use crate::{App, AppId, SurfaceEvent, color, led};
 
 const SHIFT: u8 = if cfg!(feature = "launchpad-pro-mk3") {
     90
@@ -33,6 +33,48 @@ fn input(s: &mut SetupApp, index: u8, pressed: bool) {
 fn tap(s: &mut SetupApp, p: u8) {
     input(s, p, true);
     input(s, p, false);
+}
+
+#[test]
+fn daw_side_led_matches_selected_mode_only_on_original_pro() {
+    let mut setup = init();
+    tap(&mut setup, 12);
+    let green = color(12);
+    assert_eq!(green, 0x00ff00);
+    assert_eq!(setup.finish_setup(), Some(AppId::Daw));
+
+    let mut daw = super::daw::DawApp::new();
+    daw.on_enter();
+    if cfg!(feature = "launchpad-pro") {
+        assert_eq!(color(99), green);
+    } else {
+        assert_ne!(color(99), green);
+    }
+}
+
+#[cfg(feature = "launchpad-pro")]
+#[test]
+fn instrument_side_led_follows_setup_and_editor_mode_changes() {
+    let mut setup = init();
+    let mut note = crate::NoteApp::new();
+    for (pad, mode) in [(21, AppId::Note), (22, AppId::Scale), (23, AppId::Chord)] {
+        tap(&mut setup, pad);
+        let selected = color(pad as usize);
+        assert_eq!(setup.finish_setup(), Some(mode));
+        note.scale_only = mode == AppId::Scale;
+        note.chord_mode = mode == AppId::Chord;
+        note.on_enter();
+        assert_eq!(color(99), selected, "{mode:?}");
+        crate::menu(&mut note);
+        assert_eq!(color(99), selected, "{mode:?} editor");
+        if mode == AppId::Note {
+            crate::tap(&mut note, 88);
+            assert_eq!(color(99), 0xff0080);
+            crate::tap(&mut note, 88);
+            assert_eq!(color(99), selected);
+        }
+        note.on_exit();
+    }
 }
 
 #[cfg(feature = "launchpad-pro")]

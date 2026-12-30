@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
+//! Flash wear is a coreFS invariant for all writers. Compare before
+//! allocating, reuse verified data, append to erased space and publish
+//! last. A byte-identical save must issue zero program or erase commands
+//! and preserve the catalog generation. See tests/storage/wear.rs.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // Management wire status is discriminant + 1. Append new errors only.
 #[repr(u8)]

@@ -23,6 +23,10 @@ static ROTATION: RotationSlot = RotationSlot {
 };
 
 // Current rotation. Not persisted to flash.
+#[cfg_attr(
+    any(feature = "launchpad-x", feature = "launchpad-mini-mk3"),
+    inline(never)
+)]
 pub fn get() -> Rotation {
     unsafe { *ROTATION.inner.get() }
 }
@@ -34,11 +38,19 @@ pub fn set(rotation: Rotation) {
 }
 
 // Physical to logical index.
+#[cfg_attr(
+    any(feature = "launchpad-x", feature = "launchpad-mini-mk3"),
+    inline(never)
+)]
 pub fn to_canonical(raw_index: u8) -> u8 {
     apply(raw_index, get(), false, false)
 }
 
 // Logical to physical index.
+#[cfg_attr(
+    any(feature = "launchpad-x", feature = "launchpad-mini-mk3"),
+    inline(never)
+)]
 pub fn to_raw(canonical_index: u8) -> u8 {
     apply(canonical_index, get(), true, false)
 }

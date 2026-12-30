@@ -83,9 +83,13 @@ pub async fn wait_rx() {
     .await
 }
 
-pub fn pop_rx(receiver: &mut SysexReceiver) -> Option<UsbMidiPacket> {
+pub fn pop_rx(receiver: &mut SysexReceiver, performance_only: bool) -> Option<UsbMidiPacket> {
     critical_section::with(|_| {
-        let (packet, resume) = queues().pop_rx(receiver)?;
+        let q = queues();
+        if performance_only && !q.performance_ready() {
+            return None;
+        }
+        let (packet, resume) = q.pop_rx(receiver)?;
         if resume {
             let ep = midi_out_ep(control().cfg?);
             unsafe { set_rx_stat(ep, EP_STAT_VALID) };

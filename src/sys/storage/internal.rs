@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
-#[cfg(feature = "launchpad-pro")]
 use super::fs::crc32;
 use super::{Error, Result};
 #[cfg(feature = "launchpad-mk2")]
@@ -12,10 +11,11 @@ use crate::driver::launchpad_pro::flash::{END, Flash, PAGE, START};
 pub(crate) type Bus = Flash;
 pub(super) const XIP_BASE: usize = START as usize;
 pub(super) const SIZE: u32 = PAGE * 2;
+pub(super) const STEP: u32 = PAGE;
+pub(super) const FIRST_PAGE_PREFIX: u32 = 0;
 pub(super) const COUNT: u32 = (END - START) / SIZE;
 const _: () = assert!(COUNT * SIZE == END - START);
-pub(super) const LEGACY: &[u32] = &[0x0801_e000];
-const LEGACY_OFFSET: usize = (LEGACY[0] - START) as usize;
+const OLD_SETTINGS: usize = (0x0801_e000 - START) as usize;
 
 #[cfg(feature = "launchpad-pro")]
 const STOCK_LEN: usize = (0x0801_bc80 - START) as usize;
@@ -35,6 +35,24 @@ fn address(block: u32, offset: u32, len: usize) -> Result<u32> {
     Ok(block * SIZE + offset)
 }
 
+// Recognize only the old record's footprint before formatting. The optional
+// extension was one byte on Pro and two on MK2. No values are imported.
+fn old_record_len(bytes: &[u8]) -> usize {
+    const BASE: usize = 10 + 7 + 3 * 384;
+    const EXTENDED: usize = BASE + 1 + cfg!(feature = "launchpad-mk2") as usize;
+    const _: () = assert!(OLD_SETTINGS + EXTENDED <= (END - START) as usize);
+    if !bytes.starts_with(b"COREFW") {
+        return 0;
+    }
+    let stored = u32::from_le_bytes(bytes[6..10].try_into().unwrap());
+    for end in [EXTENDED, BASE] {
+        if crc32(&bytes[10..end]) == stored {
+            return end;
+        }
+    }
+    0
+}
+
 impl Device {
     pub fn new(flash: Flash) -> Self {
         Self {
@@ -51,17 +69,6 @@ impl Device {
         Ok(())
     }
 
-    pub fn legacy(&self, addr: u32, data: &mut [u8]) -> Result<()> {
-        if !self.ready || addr != LEGACY[0] {
-            return Err(Error::Bounds);
-        }
-        let src = self.flash.bytes()[LEGACY_OFFSET..]
-            .get(..data.len())
-            .ok_or(Error::Bounds)?;
-        data.copy_from_slice(src);
-        Ok(())
-    }
-
     pub fn read(&self, block: u32, off: u32, data: &mut [u8]) -> Result<()> {
         if !self.ready {
             return Err(Error::WrongChip);
@@ -71,85 +78,31 @@ impl Device {
         Ok(())
     }
 
-    pub fn header(&self, block: u32) -> Result<[u8; 16]> {
+    pub fn header(&self, block: u32, page: u32) -> Result<[u8; 16]> {
         let mut bytes = [0; 16];
-        self.read(block, 0, &mut bytes)?;
+        self.read(block, page * PAGE, &mut bytes)?;
         Ok(bytes)
     }
 
-    // Old CoreFW updated only the settings bytes, preserving neighbours
-    // left by previous firmware. Save those bytes before reusing any page.
-    // Block zero is checked separately against the first catalog before erase.
-    pub fn prepare_format(&self, out: &mut [u8]) -> Result<usize> {
+    // A verified settings record is disposable. Never load its contents or
+    // authorize erasing unrelated bytes elsewhere in the partition.
+    pub fn prepare_format(&self) -> Result<()> {
         let bytes = self.flash.bytes();
-        let used = crate::sys::settings::valid_wire_len(&bytes[LEGACY_OFFSET..]).unwrap_or(0);
-        // A missing root must never turn a damaged filesystem into a
-        // new volume just because the old settings page is still intact.
-        for block in bytes.chunks_exact(SIZE as usize) {
-            if matches!(&block[..4], b"ROOT" | b"DATA")
-                || matches!(&block[8..16], b"littlefs" | b"CoreLFS1" | b"coreFS01")
-            {
-                return Err(Error::UnknownMedia);
-            }
-        }
-        let mut end = 0;
-        for range in [
-            SIZE as usize..LEGACY_OFFSET,
-            LEGACY_OFFSET + used..bytes.len(),
-        ] {
-            let mut pos = range.start;
-            while pos < range.end {
-                if bytes[pos] == 0xff {
-                    pos += 1;
-                    continue;
-                }
-                if used == 0 {
-                    return Err(Error::UnknownMedia);
-                }
-                let start = pos;
-                while pos < range.end && bytes[pos] != 0xff {
-                    pos += 1;
-                }
-                // Little-endian volume offset, length, then a run of non-FF bytes.
-                let n = pos - start;
-                let run = out.get_mut(end..end + 4 + n).ok_or(Error::UnknownMedia)?;
-                run[..2].copy_from_slice(&(start as u16).to_le_bytes());
-                run[2..4].copy_from_slice(&(n as u16).to_le_bytes());
-                run[4..].copy_from_slice(&bytes[start..pos]);
-                end += run.len();
-            }
-        }
-        Ok(end)
-    }
-
-    pub fn check_initial_root(&self, body: &[u8]) -> Result<()> {
-        let first = &self.flash.bytes()[..SIZE as usize];
+        #[cfg(feature = "launchpad-mk2")]
+        let start = 0;
         #[cfg(feature = "launchpad-pro")]
-        if crc32(&first[..STOCK_LEN]) == STOCK_CRC && first[STOCK_LEN..].iter().all(|&b| b == 0xff)
-        {
-            return Ok(());
-        }
-        if first.iter().all(|&b| b == 0xff) {
-            return Ok(());
-        }
-        if crate::sys::settings::valid_wire_len(&self.flash.bytes()[LEGACY_OFFSET..]).is_none() {
-            return Err(Error::UnknownMedia);
-        }
-        // A reset can interrupt the first catalog write. Only retry if
-        // every programmed byte matches the expected prefix, ROOT last.
-        let written = first[..4].iter().any(|&b| b != 0xff);
-        if first[4 + body.len()..].iter().any(|&b| b != 0xff)
-            || (written && &first[4..4 + body.len()] != body)
-        {
-            return Err(Error::UnknownMedia);
-        }
-        let (actual, expected) = if written {
-            (&first[..4], b"ROOT".as_slice())
+        let start = if crc32(&bytes[..STOCK_LEN]) == STOCK_CRC {
+            STOCK_LEN
         } else {
-            (&first[4..4 + body.len()], body)
+            0
         };
-        let prefix = actual.iter().rposition(|&b| b != 0xff).map_or(0, |i| i + 1);
-        if actual[..prefix] != expected[..prefix] {
+        let old = &bytes[OLD_SETTINGS..];
+        let used = old_record_len(old);
+        if bytes[start..OLD_SETTINGS]
+            .iter()
+            .chain(&old[used..])
+            .any(|&b| b != 0xff)
+        {
             return Err(Error::UnknownMedia);
         }
         Ok(())
@@ -163,14 +116,47 @@ impl Device {
         Ok(())
     }
 
-    pub fn erase(&mut self, block: u32) -> Result<()> {
+    pub fn blank(&mut self, block: u32, start: u32, _poll: &mut dyn FnMut()) -> Result<bool> {
+        self.discard_pending();
+        let base = address(block, start * PAGE, PAGE as usize)? as usize;
+        Ok(self.flash.bytes()[base..base + PAGE as usize]
+            .iter()
+            .all(|&b| b == 0xff))
+    }
+
+    pub fn discard_pending(&mut self) {
+        self.pending = None;
+    }
+
+    pub fn erase_with(&mut self, block: u32, poll: &mut dyn FnMut()) -> Result<()> {
         if !self.ready {
             return Err(Error::WrongChip);
         }
         let base = address(block, 0, SIZE as usize)?;
         self.pending = None;
         self.flash.erase_page(base)?;
-        self.flash.erase_page(base + PAGE)
+        poll();
+        self.flash.erase_page(base + PAGE)?;
+        poll();
+        Ok(())
+    }
+
+    // The F103 runs from this same flash bank. Keep the uninterruptible
+    // parts short and let MIDI run between groups of halfword writes.
+    pub fn program_with(
+        &mut self,
+        block: u32,
+        mut off: u32,
+        data: &[u8],
+        poll: &mut dyn FnMut(),
+    ) -> Result<()> {
+        address(block, off, data.len())?;
+        for chunk in data.chunks(32) {
+            self.program(block, off, chunk)?;
+            off += chunk.len() as u32;
+            poll();
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -180,7 +166,7 @@ impl Device {
         }
         let mut pos = address(block, off, data.len())?;
         if let Some((prev, low)) = self.pending.take() {
-            let high = if off == 0 && prev / SIZE == block {
+            let high = if pos <= prev && prev / SIZE == block {
                 0xff
             } else if pos == prev + 1 && !data.is_empty() {
                 pos += 1;

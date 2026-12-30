@@ -61,7 +61,7 @@ pub fn poll() {
 #[inline(never)]
 pub fn drain_rx(app_host: &mut crate::app::AppHost, sysex: &mut midi::SysexReceiver) {
     for _ in 0..queues::USB_EVENTS_PER_PACKET {
-        let Some(packet) = hardware::pma::pop_rx(sysex) else {
+        let Some(packet) = hardware::pma::pop_rx(sysex, false) else {
             break;
         };
         let mut event = None;
@@ -77,6 +77,27 @@ pub fn drain_rx(app_host: &mut crate::app::AppHost, sysex: &mut midi::SysexRecei
         if let Some(event) = event {
             app_host.route_midi_event(event);
         }
+    }
+}
+
+#[cfg(all(corefs, feature = "pma-raw-rx"))]
+pub fn drain_performance(
+    sysex: &mut midi::SysexReceiver,
+    mut play: impl FnMut(crate::app::MidiEvent),
+) {
+    for _ in 0..queues::USB_EVENTS_PER_PACKET {
+        let Some(packet) = hardware::pma::pop_rx(sysex, true) else {
+            break;
+        };
+        midi::parse_usb_midi_packet(
+            &packet.data,
+            sysex,
+            &mut |event| {
+                play(event);
+                true
+            },
+            &mut |_, _| unreachable!(),
+        );
     }
 }
 

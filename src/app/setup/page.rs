@@ -13,6 +13,8 @@ pub enum PageId {
     Velocity,
     #[cfg(feature = "pressure-sensitive")]
     Aftertouch,
+    #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
+    Midi,
 }
 
 /// Pages for the setup app. They have a smaller version of the core App framework.

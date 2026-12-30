@@ -275,7 +275,7 @@ fn main() {
     assert!(saved(&initial, pro));
     let mut m = boot(model, &core, Some(&initial), false);
     let base = m.storage().bytes().to_vec();
-    assert_eq!(marked(&base, pro), 2);
+    assert_eq!(marked(&base, pro), 1);
     fs::write(format!("target/storage-tests/{}-empty.nor", args[1]), &base).unwrap();
     if pro {
         assert_eq!(&initial[..8], &base[..8]);
@@ -304,9 +304,9 @@ fn main() {
         let n = marked(&image, pro);
         let all = if pro { 4093 } else { 9 };
         assert!(match level {
-            "empty" => n == 2,
+            "empty" => n == 1,
             "partial" => n >= all / 3 && n < all * 2 / 3,
-            _ => n >= all * 99 / 100,
+            _ => n == all,
         });
         if level == "full" {
             measure(model, &core, &image);
@@ -339,7 +339,7 @@ fn main() {
         let mut back = boot(model, &core, Some(&result), false);
         let after = back.storage().bytes();
         if pro {
-            assert_eq!(marked(after, true), 2);
+            assert_eq!(marked(after, true), 1);
             assert!(result[..8] == after[..8] && result[0xffe000..] == after[0xffe000..]);
         } else {
             assert!(result[..0x17000] == after[..0x17000] && result[0x20000..] == after[0x20000..]);

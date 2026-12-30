@@ -119,6 +119,11 @@ async fn main(_spawner: Spawner) {
             }
         }
 
+        if app_host.flush_project(sysex) {
+            // Single-bank flash stalled the task. Service queued input
+            // before the next tick instead of replaying stale MIDI clocks.
+            next_tick = Instant::now() + Duration::from_millis(1);
+        }
         settings::flush_requested();
     }
 }

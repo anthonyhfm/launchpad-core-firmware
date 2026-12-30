@@ -40,10 +40,18 @@ impl SysexMessage {
     }
 }
 
+// Both F103 RGB descriptors expose exactly two embedded jacks (DAW and
+// MIDI). Do not allocate a third SysEx buffer for an unadvertised cable.
+const OTHER_PORTS: usize = if cfg!(any(feature = "launchpad-pro", feature = "launchpad-mk2")) {
+    1
+} else {
+    2
+};
+
 pub struct SysexReceiver {
     // Only the standalone MIDI port receives Components templates.
     midi: [u8; SYSEX_MAX_LEN],
-    other: [[u8; STANDARD_SYSEX]; 2],
+    other: [[u8; STANDARD_SYSEX]; OTHER_PORTS],
     len: [usize; 3],
 }
 
@@ -51,7 +59,7 @@ impl SysexReceiver {
     pub const fn new() -> Self {
         Self {
             midi: [0; SYSEX_MAX_LEN],
-            other: [[0; STANDARD_SYSEX]; 2],
+            other: [[0; STANDARD_SYSEX]; OTHER_PORTS],
             len: [0; 3],
         }
     }
@@ -70,7 +78,7 @@ impl SysexReceiver {
         let buf: &mut [u8] = match port {
             MidiPort::Midi => &mut self.midi,
             MidiPort::Daw => &mut self.other[0],
-            MidiPort::Din => &mut self.other[1],
+            MidiPort::Din => self.other.get_mut(1)?,
         };
         let mut len = self.len[cable];
         // Most events in a long frame are three data bytes. Keep status

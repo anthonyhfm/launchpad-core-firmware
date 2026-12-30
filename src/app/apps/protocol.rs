@@ -163,11 +163,11 @@ impl Service {
                     u.catalog_free,
                     u.contiguous,
                 ];
-                for (dest, value) in out
-                    .chunks_exact_mut(4)
-                    .zip(words.into_iter().chain(u.allocated).chain(u.logical))
-                {
-                    dest.copy_from_slice(&value.to_le_bytes());
+                let mut dst = out.chunks_exact_mut(4);
+                for group in [&words[..], &u.allocated, &u.logical] {
+                    for value in group {
+                        dst.next().unwrap().copy_from_slice(&value.to_le_bytes());
+                    }
                 }
                 Ok(80)
             }
@@ -191,24 +191,12 @@ impl Service {
                 Ok(n)
             }
             3 => {
-                let p = path(b)?;
-                let (generation, f) = storage::stat(p)?;
+                let (generation, f, crc) = storage::stat(path(b)?)?;
                 out[..4].copy_from_slice(&generation.to_le_bytes());
                 out[4..8].copy_from_slice(&f.size.to_le_bytes());
                 out[8..12].copy_from_slice(&f.allocated.to_le_bytes());
                 out[12] = f.flags;
-                if f.flags & 1 == 0 {
-                    let crc = storage::read_stream(p, |r| {
-                        let mut crc = !0;
-                        let mut buf = [0; 128];
-                        while r.remaining() > 0 {
-                            let n = r.read(&mut buf)?;
-                            crc = storage::update_crc(crc, &buf[..n]);
-                        }
-                        Ok(!crc)
-                    })?;
-                    out[13..17].copy_from_slice(&crc.to_le_bytes());
-                }
+                out[13..17].copy_from_slice(&crc.to_le_bytes());
                 Ok(17)
             }
             4 => {
@@ -257,7 +245,7 @@ impl Service {
                 if op == 7 {
                     let (offset, bytes) = split(b)?;
                     let key = (offset, storage::crc32(bytes));
-                    if tx.writer.offset == offset {
+                    if tx.writer.offset() == offset {
                         if let Err(e) = tx.writer.push(bytes) {
                             self.tx = None;
                             return Err(e);
@@ -268,7 +256,7 @@ impl Service {
                     }
                     tx.time = Instant::now();
                     out[..4].copy_from_slice(&id.to_le_bytes());
-                    out[4..8].copy_from_slice(&tx.writer.offset.to_le_bytes());
+                    out[4..8].copy_from_slice(&tx.writer.offset().to_le_bytes());
                     return Ok(8);
                 }
                 if !b.is_empty() {

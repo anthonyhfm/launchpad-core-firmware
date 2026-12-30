@@ -11,17 +11,15 @@ const END: u32 = if PRO { 0xffe000 } else { 0x20000 };
 const SECTOR: u32 = 4096;
 const PAGE: u32 = 256;
 pub(super) const COUNT: u32 = (END - START) / SECTOR;
-pub(super) const LEGACY: &[u32] = if PRO {
-    &[0xffe100, 0xffe000]
-} else {
-    &[0xfe000]
-};
 
 const TAG: &[u8; 8] = b"coreFS01";
 const PREFIX: u32 = 16;
 const STRIDE: u32 = if PRO { SECTOR } else { PAGE };
 const PAYLOAD: u32 = STRIDE - PREFIX;
 pub(super) const SIZE: u32 = PAYLOAD * (SECTOR / STRIDE);
+pub(super) const STEP: u32 = if PRO { PAGE } else { PAYLOAD };
+// The Pro MK3 reserves a sector prefix only on its first page.
+pub(super) const FIRST_PAGE_PREFIX: u32 = if PRO { PREFIX } else { 0 };
 const SIGNATURE: [u8; 8] = [0xd8, 0xc7, 0xb6, 0xa5, 0x8d, 0x7c, 0x6b, 0x5a];
 
 pub(super) struct Device {
@@ -122,46 +120,64 @@ impl Device {
         self.bus.transaction(&address(3, addr), &[], data)
     }
 
-    pub fn legacy(&mut self, addr: u32, data: &mut [u8]) -> Result<()> {
-        if !LEGACY.contains(&addr) || data.len() > (SECTOR - PAGE) as usize {
-            return Err(Error::Bounds);
-        }
-        self.raw_read(addr, data)
-    }
-
     #[inline(never)]
-    fn page(&mut self, addr: u32, bytes: &[u8]) -> Result<()> {
+    fn page(&mut self, addr: u32, bytes: &[u8], poll: &mut dyn FnMut()) -> Result<()> {
         check_range(addr, bytes.len(), START, END)?;
         if bytes.is_empty() || bytes.len() > (PAGE - addr % PAGE) as usize {
             return Err(Error::Bounds);
         }
-        self.mutate(address(2, addr), bytes, &mut || {})
+        // An erased byte already reads back as FF. The caller still
+        // checks the actual bytes, including skipped programs.
+        if bytes.iter().all(|&b| b == 0xff) {
+            return Ok(());
+        }
+        self.mutate(address(2, addr), bytes, poll)
     }
 
-    pub fn erase(&mut self, block: u32) -> Result<()> {
-        self.erase_with(block, &mut || {})
+    // An erased header alone is not proof of an erased sector. A failed
+    // write or erase can leave programmed bits anywhere, including in the
+    // hidden confstore prefixes. Check the physical bytes before reuse.
+    #[inline(never)]
+    pub fn blank(&mut self, block: u32, start: u32, poll: &mut dyn FnMut()) -> Result<bool> {
+        let addr = sector(block)?;
+        let mut page = [0; PAGE as usize];
+        for i in start..SECTOR / PAGE {
+            self.raw_read(addr + i * PAGE, &mut page)?;
+            poll();
+            if page.iter().any(|&b| b != 0xff) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub fn erase_with(&mut self, block: u32, poll: &mut dyn FnMut()) -> Result<()> {
         let addr = sector(block)?;
-        self.mutate(address(0x20, addr), &[], poll)?;
-        let mut header = [0; 16];
-        self.raw_read(addr + PREFIX, &mut header)?;
-        if header != [0xff; 16] {
-            return Err(Error::Io);
+        self.sync_with(poll)?;
+        if !self.blank(block, 0, poll)? {
+            self.mutate(address(0x20, addr), &[], poll)?;
+            if !self.blank(block, 0, poll)? {
+                return Err(Error::Io);
+            }
         }
-        self.mark(addr)
+        self.mark(addr, poll)
     }
 
     #[inline(never)]
-    fn mark(&mut self, addr: u32) -> Result<()> {
+    fn mark(&mut self, addr: u32, poll: &mut dyn FnMut()) -> Result<()> {
         let mut marker = [0; PREFIX as usize];
         if PRO {
             marker[..2].copy_from_slice(&0x7fffu16.to_le_bytes());
         }
         marker[8..].copy_from_slice(TAG);
-        self.page(addr, &marker)?;
         let mut check = [0; PREFIX as usize];
+        if !PRO {
+            self.raw_read(addr, &mut check)?;
+            if check == marker {
+                return Ok(());
+            }
+        }
+        self.page(addr, &marker, poll)?;
         self.raw_read(addr, &mut check)?;
         if check != marker {
             return Err(Error::Io);
@@ -188,10 +204,19 @@ impl Device {
     }
 
     #[inline(never)]
-    pub fn header(&mut self, block: u32) -> Result<[u8; 16]> {
+    pub fn header(&mut self, block: u32, page: u32) -> Result<[u8; 16]> {
         let mut buf = [0; 32];
-        self.raw_read(sector(block)?, &mut buf)?;
+        if page >= SECTOR / PAGE {
+            return Err(Error::Bounds);
+        }
+        // X and Mini carry an independent tag on each page. On Pro
+        // MK3 only the sector itself is tagged.
+        let addr = sector(block)?;
+        self.raw_read(addr + if PRO { 0 } else { page * PAGE }, &mut buf)?;
         Ok(if &buf[8..16] == TAG {
+            if PRO && page != 0 {
+                self.raw_read(addr + page * PAGE, &mut buf[16..])?;
+            }
             buf[16..].try_into().unwrap()
         } else {
             [0; 16]
@@ -217,12 +242,15 @@ impl Device {
         while !data.is_empty() {
             let within = off % PAYLOAD;
             let start = base + (off / PAYLOAD) * STRIDE;
-            if start != base && within == 0 {
-                self.mark(start)?;
+            // Install the confstore tag before the first body byte,
+            // including when the page begins with a deferred ROOT
+            // marker (4 bytes) or DATA header (16 bytes).
+            if start != base && matches!(within, 0 | 4 | 16) {
+                self.mark(start, poll)?;
             }
             let addr = start + PREFIX + within;
             let n = data.len().min((PAGE - addr % PAGE) as usize);
-            self.page(addr, &data[..n])?;
+            self.page(addr, &data[..n], poll)?;
             self.raw_read(addr, &mut check[..n])?;
             if check[..n] != data[..n] {
                 return Err(Error::Io);

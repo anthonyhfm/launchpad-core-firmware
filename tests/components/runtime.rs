@@ -4,8 +4,8 @@
 // Run the firmware codec, pad engine and real coreFS transactions in the
 // existing NOR test harness. Only the device I/O is recorded here.
 use crate::{
-    reset, ops, settings, storage, reboot, interrupt, image, protected, NOR, START, END, Result,
-    Error,
+    END, Error, NOR, Result, START, image, interrupt, ops, protected, reboot, reset, settings,
+    storage,
 };
 use std::cell::RefCell;
 #[path = "../../src/app/apptrait.rs"]
@@ -16,6 +16,9 @@ pub mod components;
 mod events;
 #[path = "../../src/app/daw/fader.rs"]
 pub mod fader;
+#[cfg(feature = "launchpad-pro-mk3")]
+#[path = "../../src/app/live_midi.rs"]
+mod live_midi;
 mod daw {
     pub use super::fader;
 }
@@ -37,6 +40,11 @@ thread_local! {
     static KEYS:RefCell<Vec<(u8,u8,u8)>> = RefCell::default();
 }
 pub fn send_midi(port: MidiPort, data: &[u8]) {
+    #[cfg(feature = "launchpad-pro-mk3")]
+    if port == MidiPort::Din {
+        assert!(data[0] < 0xf0);
+        return;
+    }
     assert_eq!(port, MidiPort::Midi);
     TX.with_borrow_mut(|out| out.push(data.to_vec()));
 }
@@ -336,6 +344,30 @@ fn aftertouch_only_while_sounding_and_only_on_pressure_models() {
     drain();
     app.on_aftertouch(at);
     assert!(drain().is_empty());
+}
+
+#[cfg(feature = "launchpad-pro-mk3")]
+#[test]
+fn master_fader_uses_the_project_channel_without_modifying_the_template() {
+    let mut app = boot();
+    let mut template = fader(ID);
+    template[16] = 127;
+    app.masters[7] = 13;
+    app.receive(&template, true);
+    for channel in [13, 4] {
+        app.masters[7] = channel;
+        press(&mut app, slot_button(ID, 7), true);
+        drain();
+        press(&mut app, 81, true);
+        for _ in 0..30 {
+            app.on_tick();
+        }
+        let packets = drain();
+        assert_eq!(packets.last().unwrap(), &[0xb0 | channel, 16, 127]);
+        assert!(packets.iter().all(|p| p[0] == 0xb0 | channel));
+        press(&mut app, 81, false);
+        press(&mut app, slot_button(ID, 0), true);
+    }
 }
 
 fn fader_app() -> ComponentsApp {

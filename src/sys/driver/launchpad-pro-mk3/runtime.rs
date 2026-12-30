@@ -2,19 +2,21 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 
 use embassy_embedded_hal::SetConfig;
+use embassy_stm32::Peri;
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
 use embassy_stm32::mode::Blocking;
 use embassy_stm32::peripherals;
 use embassy_stm32::usart::{Config as UartConfig, Uart};
-use embassy_stm32::Peri;
 use embedded_hal_nb::nb;
 use embedded_hal_nb::serial::Read;
 
+use super::buttons;
 use super::input_filter::{
     M0InputFilter, PAD_COUNT as M0_PAD_COUNT, PAD_PRESS_THRESHOLDS as M0_PAD_PRESS_THRESHOLDS,
 };
 use super::led::LedSystem;
 use super::map::{BUTTON_REMAP, BUTTON_REMAP_SIZE, LED_REMAP_SIZE};
+use super::strike::Strike;
 use crate::app::SurfaceEvent;
 use crate::sys::driver::Driver;
 use crate::sys::settings;
@@ -138,6 +140,16 @@ impl M0ButtonFrame {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scan {
+    Regular,
+    Live,
+    Sequencer,
+}
+
+// Each control can change at most once in a frame.
+type FrameEvents = heapless::Vec<SurfaceEvent, { M0_PAD_COUNT + buttons::COUNT }>;
+
 pub struct RuntimeDriver {
     link: M0Link,
     leds: LedSystem,
@@ -166,8 +178,12 @@ impl RuntimeDriver {
         }
     }
 
-    pub fn poll(&mut self) -> Option<SurfaceEvent> {
-        self.link.poll()
+    pub fn poll(&mut self, mode: Scan) -> FrameEvents {
+        let mut events = FrameEvents::new();
+        if self.link.poll() {
+            self.link.process_frame(mode, &mut events);
+        }
+        events
     }
 
     pub fn leds_task(&mut self) {
@@ -251,7 +267,11 @@ impl Driver for RuntimeDriver {
     }
 
     fn send_midi(&mut self, port: crate::sys::midi::MidiPort, data: &[u8]) {
-        let _ = super::usb::enqueue_tx_message(port.as_cable(), data);
+        if port == crate::sys::midi::MidiPort::Din {
+            super::din::send(data);
+        } else {
+            let _ = super::usb::enqueue_tx_message(port.as_cable(), data);
+        }
     }
 
     fn device_id(&self) -> u8 {
@@ -296,6 +316,9 @@ pub struct M0Link {
     pub led_tx_slots: u8,
     link_ever_synced: bool,
     input_filter: M0InputFilter,
+    strikes: [Strike; M0_PAD_COUNT],
+    scanning: Scan,
+    buttons: buttons::Buttons,
     pad_pressed: [bool; M0_PAD_COUNT],
     side_pressed: [bool; M0_SIDE_COUNT],
     frame: M0ButtonFrame,
@@ -343,13 +366,16 @@ impl M0Link {
             led_boost_enabled: 1,
             led_tx_slots: 0,
             input_filter: M0InputFilter::new(),
+            strikes: [Strike::Idle; M0_PAD_COUNT],
+            scanning: Scan::Regular,
+            buttons: buttons::Buttons::NEW,
             pad_pressed: [false; M0_PAD_COUNT],
             side_pressed: [false; M0_SIDE_COUNT],
             frame: M0ButtonFrame::new(),
         }
     }
 
-    fn poll(&mut self) -> Option<SurfaceEvent> {
+    fn poll(&mut self) -> bool {
         if self.ready {
             return self.buttons_poll();
         }
@@ -363,7 +389,7 @@ impl M0Link {
             }
         }
 
-        None
+        false
     }
 
     pub fn is_ready(&self) -> bool {
@@ -777,7 +803,7 @@ impl M0Link {
         None
     }
 
-    fn buttons_poll(&mut self) -> Option<SurfaceEvent> {
+    fn buttons_poll(&mut self) -> bool {
         self.led_tx_slots = 0;
         clear_m0_uart_errors();
         start_m0_button_dma(&mut self.frame);
@@ -789,7 +815,7 @@ impl M0Link {
                 self.stream_synced = false;
                 self.stream_warmup_frames = M0_STREAM_WARMUP_FRAMES;
             }
-            return None;
+            return false;
         }
 
         let timeout_ms = if self.active_baud <= 200_000 {
@@ -805,6 +831,8 @@ impl M0Link {
         {
             if !self.stream_synced {
                 self.input_filter.reset_stream();
+                self.strikes.fill(Strike::Idle);
+                self.buttons = buttons::Buttons::NEW;
             }
             self.stream_synced = true;
             self.link_ever_synced = true;
@@ -816,14 +844,8 @@ impl M0Link {
             } else {
                 self.led_tx_slots = M0_LED_TX_WINDOW_SLOTS;
             }
-            let frame_counter = u16::from_le_bytes([
-                self.frame.bytes[2],
-                self.frame.bytes[3],
-            ]);
-            if self.input_filter.accept_frame(frame_counter) {
-                return self.process_frame();
-            }
-            return None;
+            let frame_counter = u16::from_le_bytes([self.frame.bytes[2], self.frame.bytes[3]]);
+            return self.input_filter.accept_frame(frame_counter);
         }
 
         if self.stream_synced && self.stream_miss_streak < M0_STREAM_MISS_TOLERANCE {
@@ -840,25 +862,67 @@ impl M0Link {
             self.stream_synced = false;
             self.schedule_retry();
         }
-        None
+        false
     }
 
-    fn process_frame(&mut self) -> Option<SurfaceEvent> {
-        let press_threshold =
-            settings::with(|s| M0_PAD_PRESS_THRESHOLDS[s.pad_trigger_level as usize]);
-        for i in 0..M0_PAD_COUNT {
+    fn process_frame(&mut self, mode: Scan, events: &mut FrameEvents) {
+        let sequencer = mode == Scan::Sequencer;
+        let (threshold, curve, enabled) = settings::with(|s| {
+            (
+                M0_PAD_PRESS_THRESHOLDS[s.pad_trigger_level as usize],
+                s.velocity_curve,
+                s.velocity_enabled != 0,
+            )
+        });
+        if self.scanning != mode {
+            self.strikes.fill(Strike::Idle);
+            self.buttons = buttons::Buttons::NEW;
+            self.scanning = mode;
+        }
+        let now = embassy_time::Instant::now().as_ticks() as u16;
+        // A whole chord belongs to one scan and one recorder position.
+        // 483 visits the upper row first, from left to right. M0 data
+        // is column-major and starts at the lower left.
+        for pos in 0..M0_PAD_COUNT {
+            let i = if sequencer {
+                pos % 8 * 8 + 7 - pos / 8
+            } else {
+                pos
+            };
             let off = M0_BTN_DATA_OFFSET + 2 * i;
             let raw = u16::from_le_bytes([self.frame.bytes[off], self.frame.bytes[off + 1]]);
             let was = self.pad_pressed[i];
-            let is = self.input_filter.pad_state(i, was, raw, press_threshold);
-
-            if is != was {
-                self.pad_pressed[i] = is;
-                return map_control(i as u8, is, raw);
+            if sequencer {
+                if let Some(v) = self.strikes[i].sample(was, raw, threshold, curve, now) {
+                    self.pad_pressed[i] = v != 0;
+                    let _ = events.push(SurfaceEvent {
+                        index: BUTTON_REMAP[i],
+                        pressed: v != 0,
+                        value: if enabled || v == 0 { v } else { 127 },
+                    });
+                }
+            } else {
+                let is = self.input_filter.pad_state(i, was, raw, threshold);
+                if is != was {
+                    self.pad_pressed[i] = is;
+                    if let Some(event) = map_control(i as u8, is, raw) {
+                        let _ = events.push(event);
+                    }
+                    return;
+                }
             }
         }
 
-        for i in 0..M0_SIDE_COUNT {
+        let side_tick = self.buttons.due(now);
+        // Keep the existing response in other apps. Apply stock timing
+        // to the sequencer and to its two entry buttons in Live.
+        let count = if sequencer {
+            buttons::COUNT
+        } else {
+            M0_SIDE_COUNT
+        };
+        for j in 0..count {
+            let i = if sequencer { buttons::ORDER[j] } else { j };
             let byte_off = M0_BTN_DIGITAL_OFFSET + (i >> 3);
             let bit_mask = 1u8 << (i & 7);
             let mut side_byte = self.frame.bytes[byte_off];
@@ -866,16 +930,32 @@ impl M0Link {
                 side_byte &= !(M0_SIDE_SETUP_BIT | M0_SIDE_SHIFT_BIT);
                 side_byte |= self.side_aux_bits();
             }
-
-            let is = (side_byte & bit_mask) != 0;
+            let raw = (side_byte & bit_mask) != 0;
             let was = self.side_pressed[i];
+            let key = M0_PAD_COUNT + i;
+            let is = if sequencer || mode == Scan::Live && matches!(BUTTON_REMAP[key], 97 | 98) {
+                if !side_tick {
+                    continue;
+                }
+                let position = if sequencer {
+                    j
+                } else {
+                    (BUTTON_REMAP[key] - 91) as usize
+                };
+                self.buttons.sample(position, was, raw)
+            } else {
+                raw
+            };
             if is != was {
                 self.side_pressed[i] = is;
-                return map_control((M0_PAD_COUNT + i) as u8, is, M0_PAD_MAX_VALUE);
+                if let Some(event) = map_control(key as u8, is, M0_PAD_MAX_VALUE) {
+                    let _ = events.push(event);
+                }
+                if !sequencer {
+                    return;
+                }
             }
         }
-
-        None
     }
 
     fn side_aux_bits(&self) -> u8 {
@@ -1110,7 +1190,7 @@ fn reset_pulse(reset: &mut Output<'static>) {
 
 fn raw_uart_apply_rom(baud: u32) {
     use stm32_metapac as pac;
-    use stm32_metapac::usart::vals::{Over8, Ps, Stop, M0};
+    use stm32_metapac::usart::vals::{M0, Over8, Ps, Stop};
 
     let uart = pac::UART5;
 
