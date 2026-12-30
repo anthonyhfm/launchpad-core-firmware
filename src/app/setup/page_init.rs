@@ -28,18 +28,17 @@ pub(super) const MODES: &[(AppId, u32, u32)] = &[
 ];
 
 // Fill the three left columns from the bottom up, below the four-row title.
-const MODE_COLUMNS: usize = 3;
-const _: () = assert!(MODES.len() <= 4 * MODE_COLUMNS);
-
-const fn mode_pad(position: usize) -> u8 {
-    (11 + position / MODE_COLUMNS * 10 + position % MODE_COLUMNS) as u8
-}
+const MODE_PADS: [u8; 12] = [11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43];
+const _: () = assert!(MODES.len() <= MODE_PADS.len());
 
 #[cfg(corefs)]
-const CUSTOM_COUNT: usize = 4 * MODE_COLUMNS - MODES.len();
+const CUSTOM_COUNT: usize = MODE_PADS.len() - MODES.len();
 
 #[cfg(corefs)]
 struct CustomModes {
+    // Keep catalog indices local to Setup so AppId stays one byte.
+    current: u8,
+    selected: u8,
     first: u8,
     colors: [u32; CUSTOM_COUNT],
     more: bool,
@@ -52,15 +51,7 @@ impl CustomModes {
         self.more = crate::app::apps::colors(first, &mut self.colors);
     }
 
-    fn draw(&self, mode: AppId) {
-        for (i, &color) in self.colors.iter().enumerate() {
-            let selected = mode == AppId::Custom(self.first + i as u8);
-            let idle = (color >> 2) & 0x3f3f3f;
-            led::set(
-                mode_pad(MODES.len() + i),
-                if selected || idle == 0 { color } else { idle },
-            );
-        }
+    fn draw_navigation(&self) {
         // Only light navigation when the free positions actually overflow.
         led::set(35, if self.first > 0 { 0x2030ff } else { 0 });
         led::set(38, if self.more { 0x2030ff } else { 0 });
@@ -90,6 +81,8 @@ impl InitPage {
         Self {
             #[cfg(corefs)]
             custom: CustomModes {
+                current: 0,
+                selected: 0,
                 first: 0,
                 colors: [0; CUSTOM_COUNT],
                 more: false,
@@ -106,12 +99,25 @@ impl InitPage {
 
     pub fn set_current_mode(&mut self, app: AppId) {
         if !matches!(app, AppId::Boot | AppId::Setup | AppId::PaletteEditor) {
+            #[cfg(corefs)]
+            {
+                self.custom.selected = self.custom.current;
+            }
             self.current_mode = app;
             self.selected_mode = None;
         }
     }
 
+    #[cfg(corefs)]
+    pub(super) fn custom_index(&self) -> u8 {
+        self.custom.current
+    }
+
     pub fn take_selected_mode(&mut self) -> Option<AppId> {
+        #[cfg(corefs)]
+        if self.selected_mode == Some(AppId::Custom) {
+            self.custom.current = self.custom.selected;
+        }
         self.selected_mode.take()
     }
 
@@ -125,10 +131,10 @@ impl InitPage {
 
     #[cfg(corefs)]
     pub(super) fn apps_changed(&mut self, visible: bool) {
-        if matches!(self.current_mode, AppId::Custom(_)) {
+        if matches!(self.current_mode, AppId::Custom) {
             self.current_mode = AppId::Performance;
         }
-        if matches!(self.selected_mode, Some(AppId::Custom(_))) {
+        if matches!(self.selected_mode, Some(AppId::Custom)) {
             self.selected_mode = None;
         }
         if visible {
@@ -137,18 +143,20 @@ impl InitPage {
         }
     }
 
-    fn mode_for_button(&self, index: u8) -> Option<AppId> {
+    fn mode_for_button(&mut self, index: u8) -> Option<AppId> {
+        let position = MODE_PADS.iter().position(|&pad| pad == index)?;
+        if let Some(mode) = MODES.get(position) {
+            return Some(mode.0);
+        }
         #[cfg(corefs)]
-        for (i, &color) in self.custom.colors.iter().enumerate() {
-            if color != 0 && mode_pad(MODES.len() + i) == index {
-                return Some(AppId::Custom(self.custom.first + i as u8));
+        {
+            let slot = position - MODES.len();
+            if self.custom.colors[slot] != 0 {
+                self.custom.selected = self.custom.first + slot as u8;
+                return Some(AppId::Custom);
             }
         }
-        MODES
-            .iter()
-            .enumerate()
-            .find(|(position, _)| mode_pad(*position) == index)
-            .map(|(_, mode)| mode.0)
+        None
     }
 
     #[inline(never)]
@@ -164,12 +172,21 @@ impl InitPage {
             },
         );
         #[cfg(corefs)]
-        self.custom.draw(mode);
-        for (position, &(app, selected, idle)) in MODES.iter().enumerate() {
-            led::set(
-                mode_pad(position),
-                if app == mode { selected } else { idle },
-            );
+        self.custom.draw_navigation();
+        for (position, &pad) in MODE_PADS.iter().enumerate() {
+            if let Some(&(app, selected, idle)) = MODES.get(position) {
+                led::set(pad, if app == mode { selected } else { idle });
+            } else {
+                #[cfg(corefs)]
+                {
+                    let i = position - MODES.len();
+                    let color = self.custom.colors[i];
+                    let selected = mode == AppId::Custom
+                        && self.custom.selected == self.custom.first + i as u8;
+                    let idle = (color >> 2) & 0x3f3f3f;
+                    led::set(pad, if selected || idle == 0 { color } else { idle });
+                }
+            }
         }
     }
 
@@ -247,7 +264,7 @@ impl Page for InitPage {
         #[cfg(corefs)]
         {
             let first = match self.active_mode() {
-                AppId::Custom(i) => i - i % CUSTOM_COUNT as u8,
+                AppId::Custom => self.custom.selected / CUSTOM_COUNT as u8 * CUSTOM_COUNT as u8,
                 _ => 0,
             };
             self.custom.show(first);

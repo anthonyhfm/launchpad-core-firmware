@@ -153,6 +153,11 @@ impl SetupApp {
         }
     }
 
+    #[cfg(corefs)]
+    pub(super) fn custom_index(&self) -> u8 {
+        self.init_page.custom_index()
+    }
+
     pub fn finish_setup(&mut self) -> Option<AppId> {
         led::clear();
         self.init_page.take_selected_mode()

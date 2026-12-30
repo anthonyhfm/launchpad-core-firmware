@@ -197,14 +197,17 @@ pub fn set_led(index: u8, color: u32) {
         ((color >> 2) & 63) as u8,
     );
 }
+#[cfg_attr(feature = "launchpad-pro", inline(never))]
 pub fn fill(color: u32) {
     let _ = with(|driver| driver.fill(color));
 }
 
+#[cfg_attr(feature = "launchpad-pro", inline(never))]
 pub fn brightness() -> u8 {
     with(|driver| driver.brightness()).unwrap_or(7)
 }
 
+#[cfg_attr(feature = "launchpad-pro", inline(never))]
 pub fn set_brightness(brightness: u8) {
     let _ = with(|driver| driver.set_brightness(brightness));
 }

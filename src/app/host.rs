@@ -100,7 +100,7 @@ impl AppHost {
             #[cfg(feature = "launchpad-x")]
             AppId::Chord => &mut self.daw.note,
             #[cfg(corefs)]
-            AppId::Custom(_) => &mut self.apps,
+            AppId::Custom => &mut self.apps,
             AppId::Boot => &mut self.boot,
             AppId::Setup => &mut self.setup,
             AppId::Performance => &mut self.performance,
@@ -477,7 +477,7 @@ impl AppHost {
             if changed {
                 // A removal or replacement can move a different app under the
                 // same pad. Require a new selection before starting it.
-                if matches!(self.previous_app, AppId::Custom(_)) {
+                if matches!(self.previous_app, AppId::Custom) {
                     self.previous_app = AppId::Performance;
                 }
                 self.setup.apps_changed(self.current == AppId::Setup);
@@ -612,9 +612,7 @@ impl AppHost {
             settings::save();
         }
         #[cfg(corefs)]
-        if let AppId::Custom(index) = app
-            && self.apps.load(index).is_err()
-        {
+        if app == AppId::Custom && self.apps.load(self.setup.custom_index()).is_err() {
             self.previous_app = AppId::Performance;
             self.setup.set_current_mode(self.previous_app);
             self.setup.on_enter();

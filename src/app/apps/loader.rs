@@ -88,21 +88,28 @@ impl Input<'_, '_> {
 }
 
 #[inline(never)]
-pub(super) fn load(path: &str, reader: &mut Reader<'_>) -> Result<Instance> {
-    let id = path
-        .strip_prefix("/apps/")
-        .and_then(|s| s.strip_suffix(".capp"))
-        .ok_or(Error::InvalidPath)?
-        .as_bytes();
-    if !id_valid(id) || reader.remaining() > MAX {
+pub(super) fn load(id: &[u8], reader: &mut Reader<'_>) -> Result<Instance> {
+    if reader.remaining() > MAX {
         return Err(Error::Incompatible);
     }
     let xip = reader.xip();
     if storage::INTERNAL != xip.is_some() {
         return Err(Error::Incompatible);
     }
-    let mut h = [0; 32];
-    reader.exact(&mut h)?;
+    let len = reader.remaining();
+    if len < 32 {
+        return Err(Error::Corrupt);
+    }
+    // SAFETY: XIP extents are contiguous, checked by coreFS and immutable for
+    // this transaction. Read directly instead of streaming through RAM.
+    let mapped = xip.map(|addr| unsafe { core::slice::from_raw_parts(addr as *const u8, len) });
+    let mut header = [0; 32];
+    let h: &[u8; 32] = if let Some(bytes) = mapped {
+        bytes[..32].try_into().unwrap()
+    } else {
+        reader.exact(&mut header)?;
+        &header
+    };
     if &h[..6] != b"CAPP\x01\x01"
         || h[6] & MODEL == 0
         || h[6] & !31 != 0
@@ -112,16 +119,16 @@ pub(super) fn load(path: &str, reader: &mut Reader<'_>) -> Result<Instance> {
     {
         return Err(Error::Incompatible);
     }
-    let half = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]) as usize;
+    let half = |i: usize| u16::from_le_bytes(h[i..i + 2].try_into().unwrap()) as usize;
     let (image, text, data, bss, entry, fixes) =
         (half(8), half(10), half(12), half(14), half(16), half(18));
-    let meta = (h[20..24].iter().map(|&v| v as usize).sum::<usize>() + 7) & !7;
+    let meta = (id.len() + h[21] as usize + h[22] as usize + h[23] as usize + 7) & !7;
     if data + bss > ram_limit()
         || data % 4 != 0
         || entry % 2 != 0
         || entry + 2 > text
         || text > image
-        || reader.remaining() != meta + image + data + 2 * fixes
+        || len - 32 != meta + image + data + 2 * fixes
     {
         return Err(Error::Incompatible);
     }
@@ -140,34 +147,49 @@ pub(super) fn load(path: &str, reader: &mut Reader<'_>) -> Result<Instance> {
         reader,
         crc: storage::update_crc(!0, &h[..28]),
     };
-    let mut got = [0; 32];
-    input.take(&mut got[..id.len()])?;
-    if &got[..id.len()] != id {
-        return Err(Error::InvalidPath);
-    }
-    input.skip(meta - id.len())?;
-    if storage::INTERNAL {
-        input.skip(image)?;
-    } else {
-        // SAFETY: the checks above bound the image below the stack and
-        // above all static storage. Transfers cannot run with a live guest.
-        input.take(unsafe { core::slice::from_raw_parts_mut(code as *mut u8, image) })?;
-    }
+    // SAFETY: the checks above bound both segments below the stack and
+    // above static storage. No transfer can run with a live guest.
     let ram = unsafe { core::slice::from_raw_parts_mut(state as *mut u8, data + bss + NOTES) };
-    input.take(&mut ram[..data])?;
+    let mut relocations = &[][..];
+    if let Some(bytes) = mapped {
+        let body = &bytes[32..];
+        if !body.starts_with(id) {
+            return Err(Error::InvalidPath);
+        }
+        input.crc = storage::update_crc(input.crc, body);
+        let init = &body[meta + image..];
+        ram[..data].copy_from_slice(&init[..data]);
+        relocations = &init[data..];
+    } else {
+        let mut got = [0; 32];
+        input.take(&mut got[..id.len()])?;
+        if &got[..id.len()] != id {
+            return Err(Error::InvalidPath);
+        }
+        input.skip(meta - id.len())?;
+        input.take(unsafe { core::slice::from_raw_parts_mut(code as *mut u8, image) })?;
+        input.take(&mut ram[..data])?;
+    }
     ram[data..].fill(0);
+    // SAFETY: .data starts at an aligned state address and has whole words.
+    let words =
+        unsafe { core::slice::from_raw_parts_mut(ram.as_mut_ptr().cast::<u32>(), data / 4) };
     let mut next = 0;
-    for _ in 0..fixes {
+    for i in 0..fixes {
         let mut pair = [0; 2];
-        input.take(&mut pair)?;
+        if storage::INTERNAL {
+            pair.copy_from_slice(&relocations[2 * i..2 * i + 2]);
+        } else {
+            input.take(&mut pair)?;
+        }
         let fix = u16::from_le_bytes(pair) as usize;
         let off = fix & 0x7fff;
-        if off < next || off % 4 != 0 || off + 4 > data {
+        if off < next || off % 4 != 0 {
             return Err(Error::Corrupt);
         }
         next = off + 4;
-        let bytes = &mut ram[off..next];
-        let value = u32::from_le_bytes(bytes[..].try_into().unwrap()) as usize;
+        let word = words.get_mut(off / 4).ok_or(Error::Corrupt)?;
+        let value = u32::from_le(*word) as usize;
         let (origin, size) = if fix & 0x8000 != 0 {
             (state, data + bss)
         } else {
@@ -176,7 +198,7 @@ pub(super) fn load(path: &str, reader: &mut Reader<'_>) -> Result<Instance> {
         if value >= size {
             return Err(Error::Corrupt);
         }
-        bytes.copy_from_slice(&((origin + value) as u32).to_le_bytes());
+        *word = ((origin + value) as u32).to_le();
     }
     if !input.crc != u32::from_le_bytes(h[28..].try_into().unwrap()) {
         return Err(Error::Corrupt);
@@ -278,20 +300,19 @@ impl Instance {
         unsafe { invoke(&api, kind, payload, self.state, self.entry) != 0 }
     }
 
-    pub fn finish(self) {
+    pub fn finish(&self) {
         self.call(1, 0);
         let notes = unsafe { core::slice::from_raw_parts(self.notes as *const u8, NOTES) };
         let start = embassy_time::Instant::now();
-        for (i, &byte) in notes.iter().enumerate() {
+        'notes: for (i, &byte) in notes.iter().enumerate() {
             let mut active = byte;
             while active != 0 {
                 let note = ((i % 16) * 8 + active.trailing_zeros() as usize) as u8;
                 let port = (i / 256) as u8;
                 let channel = (i / 16 % 16) as u8;
                 while usb::enqueue_tx_message(port, &[0x80 | channel, note, 0]).is_err() {
-                    if start.elapsed().as_millis() >= 8 {
-                        driver::set_brightness(self.brightness);
-                        return;
+                    if start.elapsed() >= embassy_time::Duration::from_millis(8) {
+                        break 'notes;
                     }
                 }
                 active &= active - 1;

@@ -44,5 +44,5 @@ pub enum AppId {
     Daw,
     PaletteEditor,
     #[cfg(corefs)]
-    Custom(u8),
+    Custom,
 }

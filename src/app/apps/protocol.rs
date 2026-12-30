@@ -23,6 +23,11 @@ fn split(b: &[u8]) -> Result<(u32, &[u8])> {
 fn path(b: &[u8]) -> Result<&str> {
     core::str::from_utf8(b).map_err(|_| Error::InvalidPath)
 }
+
+fn is_app(path: &[u8]) -> bool {
+    path.starts_with(b"/apps/")
+}
+
 fn write_path(b: &[u8], size: u32) -> Result<&str> {
     let p = path(b)?;
     if let Some(name) = p.strip_prefix("/apps/") {
@@ -102,8 +107,8 @@ impl Service {
             8 => self
                 .tx
                 .as_ref()
-                .is_some_and(|t| t.writer.path().starts_with("/apps/")),
-            11 => request[..n].starts_with(b"/apps/"),
+                .is_some_and(|t| is_app(t.writer.path().as_bytes())),
+            11 => is_app(&request[..n]),
             _ => false,
         };
         let result = if running && op >= 6 {
@@ -265,8 +270,10 @@ impl Service {
                 let t = self.tx.take().unwrap();
                 if op == 8 {
                     t.writer.commit(t.expected, |path, r| {
-                        if path.starts_with("/apps/") {
-                            loader::load(path, r)?;
+                        if is_app(path.as_bytes()) {
+                            // BEGIN validated /apps/<id>.capp with write_path.
+                            let bytes = path.as_bytes();
+                            loader::load(&bytes[b"/apps/".len()..bytes.len() - b".capp".len()], r)?;
                         }
                         if session() != t.session {
                             return Err(Error::Stale);

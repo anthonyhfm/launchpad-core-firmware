@@ -259,26 +259,29 @@ def run(emu, profile, legacy):
     client.remove("/data/probe/song")
     button(11, False)
     assert not any(command("led", first))
-    if model == "lppmk3":
-        # Nine free positions beside Pro MK3's three built-ins. Cycle through
-        # six full pages of custom modes and a partial page.
-        for n in range(57):
+    if model in ("lpp", "lppmk3"):
+        # Fill every available Pro data block, or six full MK3 pages,
+        # then select the first app on the partial page.
+        count, pages = (6, 1) if model == "lpp" else (57, 6)
+        for n in range(count):
             app = bytearray(GLOW)
             app[32:36] = f"a{n:03}".encode()
             pack_into("<I", app, 28, crc32(app[32:], crc32(app[:28])))
             client.write(f"/apps/a{n:03}.capp", app)
-        assert len(list(client.list("/apps"))) == 57
-        for _ in range(6):
+        assert len(list(client.list("/apps"))) == count
+        for _ in range(pages):
             tap(38)
         assert any(command("led", 35)) and not any(command("led", 38))
-        assert any(command("led", 11)) and not any(command("led", 31))
+        assert any(command("led", first))
+        empty = second if model == "lpp" else 31
+        assert not any(command("led", empty))
         launch(first)
         assert client.info()["running"]
         enter_setup()
         assert any(command("led", 35))
         tap(35)
-        assert any(command("led", 38)) and any(command("led", 31))
-        for n in range(57):
+        assert any(command("led", 38)) and any(command("led", empty))
+        for n in range(count):
             client.remove(f"/apps/a{n:03}.capp")
     # A full image spanning multiple sectors and USB frames.
     full = bytearray(GLOW)

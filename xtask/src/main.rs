@@ -598,13 +598,19 @@ fn package(
         };
         cargo_args.extend(["--config", level]);
     }
+    let pro_flags;
     if release && matches!(cfg.device, "lpp" | "mk2" | "lppmk3") {
         // Keep -O3. Limit unrolling and duplication of branch tails, and
         // outline repeated Thumb instruction sequences during final LTO.
         cargo_args[0] = "rustc";
         cargo_args.push("--");
+        let mut flags = include_str!("../thumbv7m-release.flags");
+        if cfg.device == "lpp" {
+            pro_flags = flags.replace("threshold=36", "threshold=12");
+            flags = &pro_flags;
+        }
         cargo_args.extend(
-            include_str!("../thumbv7m-release.flags")
+            flags
                 .lines()
                 .map(str::trim)
                 .filter(|line| !line.is_empty() && !line.starts_with('#')),

@@ -9,41 +9,54 @@ use crate::storage;
 // The smallest /apps/a.capp catalog record takes 19 bytes. Even the largest
 // catalog (4080 bytes) has fewer than 256 entries. Use the same filter for
 // rendering and starting a mode. USB app mutations invalidate the selection.
-fn visit(
-    mut skip: u8,
-    f: &mut dyn FnMut(&[u8], &mut storage::Reader<'_>) -> bool,
-) -> storage::Result<()> {
+enum Request<'a> {
+    Colors(&'a mut [u32], &'a mut bool),
+    Launch(&'a mut Option<loader::Instance>),
+}
+
+#[inline(never)]
+fn visit(mut skip: u8, mut request: Request<'_>) -> storage::Result<()> {
+    let mut result = Ok(());
     storage::visit_files("/apps", |name, reader| {
-        if !name.strip_suffix(b".capp").is_some_and(loader::id_valid) {
+        let Some(id) = name
+            .strip_suffix(b".capp")
+            .filter(|id| loader::id_valid(id))
+        else {
             return true;
-        }
+        };
         if skip != 0 {
             skip -= 1;
             return true;
         }
-        f(name, reader)
-    })
-}
-
-pub(super) fn colors(first: u8, out: &mut [u32]) -> bool {
-    out.fill(0);
-    let mut colors = out.iter_mut();
-    let mut more = false;
-    let _ = visit(first, &mut |_, reader| {
-        let Some(color) = colors.next() else {
-            more = true;
-            return false;
+        let color = match &mut request {
+            Request::Launch(running) => {
+                result = loader::load(id, reader).map(|app| **running = Some(app));
+                return false;
+            }
+            Request::Colors(colors, more) => {
+                let Some(slot) = colors.split_off_first_mut() else {
+                    **more = true;
+                    return false;
+                };
+                slot
+            }
         };
         let mut h = [0; 28];
         *color = if reader.exact(&mut h).is_err() || &h[..4] != b"CAPP" {
             0xff0000
-        } else if h[25..28] == [0; 3] {
-            0x00ffb0 // Packages built before the optional RGB field.
         } else {
-            u32::from_be_bytes([0, h[25], h[26], h[27]])
+            let rgb = u32::from_be_bytes(h[24..].try_into().unwrap()) & 0xffffff;
+            if rgb == 0 { 0x00ffb0 } else { rgb }
         };
         true
-    });
+    })?;
+    result
+}
+
+pub(super) fn colors(first: u8, out: &mut [u32]) -> bool {
+    out.fill(0);
+    let mut more = false;
+    let _ = visit(first, Request::Colors(out, &mut more));
     more
 }
 
@@ -62,6 +75,7 @@ impl Apps {
         }
     }
 
+    #[inline(never)]
     fn event(&mut self, kind: u32, payload: u32) {
         if let Some(app) = &self.running {
             self.exit |= app.call(kind, payload);
@@ -72,17 +86,11 @@ impl Apps {
         if self.service.busy() {
             return Err(storage::Error::Busy);
         }
-        let mut result = Err(storage::Error::NotFound);
-        visit(index, &mut |name, reader| {
-            let mut path = [0; 6 + 32 + 5];
-            let path = &mut path[..6 + name.len()];
-            path[..6].copy_from_slice(b"/apps/");
-            path[6..].copy_from_slice(name);
-            result = loader::load(core::str::from_utf8(path).unwrap(), reader);
-            false
-        })?;
-        self.running = Some(result?);
-        Ok(())
+        visit(index, Request::Launch(&mut self.running))?;
+        self.running
+            .as_ref()
+            .map(|_| ())
+            .ok_or(storage::Error::NotFound)
     }
 
     pub fn receive(&mut self, data: &[u8]) -> Option<bool> {
@@ -100,8 +108,9 @@ impl App for Apps {
         self.event(0, 0);
     }
     fn on_exit(&mut self) {
-        if let Some(app) = self.running.take() {
+        if let Some(app) = &self.running {
             app.finish();
+            self.running = None;
         }
         self.exit = false;
     }
