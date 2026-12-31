@@ -428,14 +428,50 @@ fn reserved(path: &[u8]) -> bool {
 }
 
 enum Change<'a> {
-    Remove,
-    Mkdir,
     Parts {
         parts: &'a [&'a [u8]],
         size: usize,
         compared: bool,
     },
     Stream(&'a mut dyn FnMut(&mut Writer<'_>) -> Result<()>),
+}
+
+// Keep directory operations independent of the local file writer. On MK2
+// the only file writes are streamed uploads, which have their own commit.
+fn metadata(path: &str, remove: bool, poll: &mut dyn FnMut()) -> Result<()> {
+    writable()?;
+    edit(path, |v, cat| {
+        let path = path.as_bytes();
+        if path == b"/" {
+            return Err(Error::IsDirectory);
+        }
+        if reserved(path) {
+            return Err(Error::InvalidPath);
+        }
+        let mut free = v.free;
+        if remove {
+            let file = cat.find(path)?;
+            if file.first == DIR {
+                let mut pos = HEADER;
+                while let Some((name, _)) = cat.next(&mut pos)? {
+                    if child(path, name).is_some() {
+                        return Err(Error::NotEmpty);
+                    }
+                }
+            }
+            cat.detach(Some(file));
+        } else {
+            match cat.find(path) {
+                Ok(_) => return Err(Error::AlreadyExists),
+                Err(Error::NotFound) => (),
+                Err(e) => return Err(e),
+            }
+            cat.directory(parent(path))?;
+            cat.user_room(path, 0)?;
+            cat.replace(path, None, DIR, 0, &[])?;
+        }
+        cat.publish(v, &mut free, poll)
+    })
 }
 
 fn change(path: &str, change: Change<'_>, poll: &mut dyn FnMut()) -> Result<()> {
@@ -449,27 +485,9 @@ fn change(path: &str, change: Change<'_>, poll: &mut dyn FnMut()) -> Result<()> 
             return Err(Error::InvalidPath);
         }
         let old = match cat.find(path) {
-            Ok(file) => {
-                if matches!(change, Change::Mkdir) {
-                    return Err(Error::AlreadyExists);
-                }
-                if file.first == DIR {
-                    if !matches!(change, Change::Remove) {
-                        return Err(Error::IsDirectory);
-                    }
-                    let mut pos = HEADER;
-                    while let Some((name, _)) = cat.next(&mut pos)? {
-                        if child(path, name).is_some() {
-                            return Err(Error::NotEmpty);
-                        }
-                    }
-                }
-                Some(file)
-            }
+            Ok(file) if file.first == DIR => return Err(Error::IsDirectory),
+            Ok(file) => Some(file),
             Err(Error::NotFound) => {
-                if matches!(change, Change::Remove) {
-                    return Err(Error::NotFound);
-                }
                 cat.directory(parent(path))?;
                 None
             }
@@ -488,15 +506,7 @@ fn save(
     poll: &mut dyn FnMut(),
 ) -> Result<()> {
     let mut free = v.free;
-    if matches!(change, Change::Remove) {
-        cat.detach(old);
-        return cat.publish(v, &mut free, poll);
-    }
     let room = cat.user_room(path, old.map_or(0, File::len))?;
-    if matches!(change, Change::Mkdir) {
-        cat.replace(path, old, DIR, 0, &[])?;
-        return cat.publish(v, &mut free, poll);
-    }
     if let Change::Parts {
         parts: [data],
         size,
@@ -531,7 +541,6 @@ fn save(
         Change::Parts { size, compared, .. } => {
             (size, old.filter(|f| !compared && f.size as usize == size))
         }
-        _ => unreachable!(),
     };
     let mut out = Output::new(free, placement(old, len as u32), source);
     let inline = old.map_or(&[][..], |f| cat.inline(f));
@@ -543,7 +552,6 @@ fn save(
                 w.write(part)?;
             }
         }
-        _ => unreachable!(),
     }
     w.finish()?;
     if out.unchanged() {
@@ -554,13 +562,13 @@ fn save(
 }
 
 pub fn mkdir(path: &str) -> Result<()> {
-    change(path, Change::Mkdir, &mut || {})
+    metadata(path, false, &mut || {})
 }
 pub fn remove(path: &str) -> Result<()> {
     remove_with(path, &mut || {})
 }
 pub(crate) fn remove_with(path: &str, poll: &mut dyn FnMut()) -> Result<()> {
-    change(path, Change::Remove, poll)
+    metadata(path, true, poll)
 }
 pub fn write_atomic(path: &str, data: &[u8]) -> Result<()> {
     write_atomic_with(path, data, &mut || {})

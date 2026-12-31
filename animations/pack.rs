@@ -21,13 +21,14 @@ pub fn generate(out: &Path) {
     let bytes = fs::read(path).unwrap();
     let mut input = bytes.as_slice();
     let end = word(&mut input);
-    let mut commands = Vec::new();
-    let mut groups = Vec::<Vec<u8>>::new();
+    let mut ticks = Vec::new();
+    let mut runs: Vec<(usize, u8, Vec<u8>)> = Vec::new();
+    let mut last = [None::<usize>; 128];
 
-    for _ in 0..word(&mut input) {
+    for frame in 0..usize::from(word(&mut input)) {
         let tick = word(&mut input);
         assert!(tick < 0x8000 && tick <= end);
-        commands.push(0x8000 | tick);
+        ticks.push(tick);
         for _ in 0..byte(&mut input) {
             let velocity = byte(&mut input);
             assert!(velocity < 128);
@@ -41,30 +42,50 @@ pub fn generate(out: &Path) {
                     .map(|i| layout::dr_to_xy(i as u8))
                     .collect()
             };
-            let index = groups.iter().position(|g| *g == pads).unwrap_or_else(|| {
-                groups.push(pads);
-                groups.len() - 1
-            });
-            commands.push(u16::from_be_bytes([
-                velocity,
-                u8::try_from(index).expect("too many pad groups"),
-            ]));
+            // Several pads follow the same colour sequence with different
+            // start times. Split at gaps to leave untouched pads alone.
+            for pad in pads {
+                let previous = &mut last[pad as usize];
+                if let Some(i) = *previous {
+                    let (start, _, colors) = &mut runs[i];
+                    if *start + colors.len() == frame {
+                        colors.push(velocity);
+                        continue;
+                    }
+                }
+                *previous = Some(runs.len());
+                runs.push((frame, pad, vec![velocity]));
+            }
         }
     }
     assert!(input.is_empty());
-    let mut offsets = vec![0u16];
-    let mut pads = Vec::new();
-    for group in groups {
-        pads.extend(group);
-        offsets.push(u16::try_from(pads.len()).unwrap());
+    let mut palette = Vec::new();
+    let mut commands = Vec::new();
+    for (start, pad, colors) in runs {
+        let offset = palette
+            .windows(colors.len())
+            .position(|v| v == colors)
+            .unwrap_or_else(|| {
+                let at = palette.len();
+                palette.extend_from_slice(&colors);
+                at
+            });
+        commands.push((start, offset, colors.len(), pad));
     }
+    // Stock animations fit in byte-sized fields. Keep larger custom
+    // animations working without increasing the stock image size.
+    let index = if ticks.len() <= 255 && palette.len() <= 255 {
+        "u8"
+    } else {
+        "usize"
+    };
     fs::write(
         out.join("boot.rs"),
         format!(
             "const END_TICK: u16 = {end};
-         static COMMANDS: &[u16] = &{commands:?};
-         static OFFSETS: &[u16] = &{offsets:?};
-         static PADS: &[u8] = &{pads:?};"
+         static TICKS: &[u16] = &{ticks:?};
+         static RUNS: &[({index}, {index}, {index}, u8)] = &{commands:?};
+         static COLORS: &[u8] = &{palette:?};"
         ),
     )
     .unwrap();

@@ -9,7 +9,7 @@ pub mod leds;
 pub mod runtime;
 pub mod usb;
 
-use crate::app::{AppHost, AppId, SurfaceEvent};
+use crate::app::{AppHost, AppId};
 use crate::sys::driver;
 use crate::sys::settings;
 use embassy_executor::Spawner;
@@ -72,6 +72,7 @@ async fn main(_spawner: Spawner) {
 
     let mut next_tick = Instant::now() + Duration::from_millis(1);
     let sysex = SYSEX.take();
+    let mut inputs = inputs::Inputs::new();
     loop {
         // Check the deadline between USB batches. On the 48 MHz MK2,
         // skip registering both wakeups while the ring already has data.
@@ -86,38 +87,11 @@ async fn main(_spawner: Spawner) {
         }
         next_tick += Duration::from_millis(1);
 
-        // A busy RX ring can keep this task runnable. Decode the buttons
-        // here so they never have to wait for the executor to go idle.
-        grid.tick_1khz();
+        // Snapshot the scan before ticking. Both debounce and dispatch
+        // run on this task, so no queue or live grid borrow is needed.
+        let buttons = grid.buttons();
         app_host.route_tick_event();
-
-        while let Some(event) = grid.poll_event() {
-            match event {
-                inputs::GridEvent::Press { index, value } => {
-                    let Some(&index) = inputs::BUTTON_TO_SURFACE_INDEX.get(index as usize) else {
-                        continue;
-                    };
-
-                    app_host.route_surface_event(SurfaceEvent {
-                        pressed: true,
-                        index,
-                        value,
-                    });
-                }
-                inputs::GridEvent::Release { index } => {
-                    let Some(&index) = inputs::BUTTON_TO_SURFACE_INDEX.get(index as usize) else {
-                        continue;
-                    };
-
-                    app_host.route_surface_event(SurfaceEvent {
-                        pressed: false,
-                        index,
-                        value: 0,
-                    });
-                }
-            }
-        }
-
+        inputs.decode_buttons(&buttons, |event| app_host.route_surface_event(event));
         settings::flush_requested();
     }
 }

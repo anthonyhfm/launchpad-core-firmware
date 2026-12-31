@@ -3,7 +3,7 @@
 
 use core::ptr;
 
-use super::inputs::{GridEvent, Inputs, RAW_BUTTON_BYTES, SHIFT_BYTES_PER_SCAN};
+use super::inputs::{RAW_BUTTON_BYTES, SHIFT_BYTES_PER_SCAN};
 use super::leds::Leds;
 
 const GROUP_COUNT: usize = 4;
@@ -40,7 +40,6 @@ const SPI_SR_TXE: u32 = 1 << 1;
 const SPI_SR_BSY: u32 = 1 << 7;
 
 pub struct Grid {
-    inputs: Inputs,
     leds: Leds,
     selected_group: u8,
     selected_bit: u8,
@@ -58,7 +57,6 @@ impl Grid {
         init_surface_hardware();
 
         let this = Self {
-            inputs: Inputs::new(),
             leds: Leds::new(),
             selected_group: 0,
             selected_bit: 0,
@@ -73,10 +71,6 @@ impl Grid {
         Self::blank_assert();
         this.deselect_all_groups();
         this
-    }
-
-    pub fn poll_event(&mut self) -> Option<GridEvent> {
-        self.inputs.poll_event()
     }
 
     pub fn set_led(&mut self, index: u8, color: u32) {
@@ -133,8 +127,8 @@ impl Grid {
         bright_step
     }
 
-    pub fn tick_1khz(&mut self) {
-        self.inputs.decode_buttons(&self.button_raw);
+    pub fn buttons(&self) -> [u8; RAW_BUTTON_BYTES] {
+        self.button_raw
     }
 
     fn capture_selected_group_buttons(&mut self) {

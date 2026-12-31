@@ -41,16 +41,14 @@ impl App for BootApp {
     fn on_aftertouch(&mut self, _event: AftertouchEvent) {}
 
     fn on_tick(&mut self) {
-        while let Some(&command) = COMMANDS.get(self.offset) {
-            if command & 0x8000 != 0 {
-                if command & 0x7fff > self.tick {
-                    break;
-                }
-            } else {
-                let [velocity, group] = command.to_be_bytes();
-                let i = usize::from(group);
-                for &pad in &PADS[OFFSETS[i] as usize..OFFSETS[i + 1] as usize] {
-                    led::novation(pad, velocity);
+        while TICKS
+            .get(self.offset)
+            .is_some_and(|&tick| tick <= self.tick)
+        {
+            for &(start, offset, len, pad) in RUNS {
+                let step = self.offset.wrapping_sub(start as usize);
+                if step < len as usize {
+                    led::novation(pad, COLORS[offset as usize + step]);
                 }
             }
             self.offset += 1;

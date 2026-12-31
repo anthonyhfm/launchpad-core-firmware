@@ -586,44 +586,11 @@ fn package(
     if release {
         cargo_args.push("--release");
     }
-    // X, Mini and MK2 have small application partitions. Optimize the
-    // full image for size there, including drivers and instrument-grid.
-    if matches!(cfg.device, "lpx" | "mini" | "mk2") || (cfg.device == "lpp" && !release) {
-        let level = if release {
-            r#"profile.release.opt-level="z""#
-        } else {
-            r#"profile.dev.opt-level="z""#
-        };
-        cargo_args.extend(["--config", level]);
-    }
-    let pro_flags;
-    if release && matches!(cfg.device, "lpp" | "mk2" | "lppmk3") {
-        // Limit unrolling and duplication of branch tails, and
-        // outline repeated Thumb instruction sequences during final LTO.
-        cargo_args[0] = "rustc";
-        cargo_args.push("--");
-        let mut flags = include_str!("../thumbv7m-release.flags");
-        if cfg.device == "lpp" {
-            pro_flags = flags.replace("threshold=36", "threshold=12");
-            flags = &pro_flags;
-        }
-        cargo_args.extend(
-            flags
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty() && !line.starts_with('#')),
-        );
-    } else if cfg.device == "lpp" {
-        cargo_args.extend([
-            "--config",
-            r#"target.thumbv7m-none-eabi.rustflags=["-Clink-arg=--icf=all"]"#,
-        ]);
-    }
-    if matches!(cfg.device, "lpx" | "mini") {
-        if !release {
-            // Keep the debug ELF and symbols. Use the same code generation
-            // as release for these two devices. The standard dev image
-            // exceeds the application partition even with size optimization.
+    let compact_flags;
+    if matches!(cfg.device, "lpp" | "mk2" | "lpx" | "mini") || (release && cfg.device == "lppmk3") {
+        // Keep -O3 for all models. Avoid duplicating loops and branch
+        // tails, and outline repeated Thumb instructions during final LTO.
+        if !release && matches!(cfg.device, "lpx" | "mini") {
             cargo_args.extend([
                 "--config",
                 "profile.dev.codegen-units=1",
@@ -635,19 +602,25 @@ fn package(
                 "profile.dev.overflow-checks=false",
             ]);
         }
-        // Share constants and identical functions across callers and
-        // allocate registers across calls in the final LTO image. Keep
-        // short loop bodies together and limit duplication of epilogues
-        // and branch tails on the F401.
-        cargo_args.extend([
-            "--config",
-            concat!(
-                r#"target.thumbv7em-none-eabihf.rustflags=["-Clink-arg=--icf=all", "#,
-                r#""-Cllvm-args=--inline-threshold=36 --arm-promote-constant=true "#,
-                "--arm-promote-constant-max-size=256 --enable-ipra --disable-machine-licm ",
-                r#"--enable-shrink-wrap=false --disable-early-taildup"]"#,
-            ),
-        ]);
+        cargo_args[0] = "rustc";
+        cargo_args.push("--");
+        let mut flags = include_str!("../thumbv7m-release.flags");
+        if cfg.device != "lppmk3" {
+            compact_flags = flags.replace("threshold=36", "threshold=12");
+            flags = &compact_flags;
+        }
+        cargo_args.extend(
+            flags
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#')),
+        );
+        if cfg.device == "mk2" {
+            cargo_args.push(concat!(
+                "-Cllvm-args=--tail-merge-size=1 --arm-promote-constant-max-total=4096 ",
+                "--unswitch-threshold=0 --simplifycfg-branch-fold-threshold=0",
+            ));
+        }
     }
     run("cargo", &cargo_args, repo)?;
 
