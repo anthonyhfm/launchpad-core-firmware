@@ -29,6 +29,7 @@ CoreFW keeps the Onboarding Drive and its visibility setting intact. The drive i
   - Asynchronous MIDI processing
 - coreFS storage for settings and palettes on X, Mini MK3, Pro MK3, the original Pro and MK2 (experimental on Pro and MK2)
 - Native Rust apps on coreFS models. Installed apps appear after the built-in modes in Setup. Select a mode and exit Setup to start it. Only run trusted code. USB-MIDI hosts can change apps and app data while no custom app is active.
+  - Apps that declare `sysex` can receive messages addressed to their exact manifest ID on the USB MIDI port. CoreFW acknowledges acceptance only after the running app returns `true` from `on_sysex`. See [Glow and the Python client](https://github.com/anthonyhfm/corefw-app-example#send-sysex-to-a-running-app) for the wire format and examples.
 - [Roadrunner](https://github.com/anthonyhfm/lppmk3-roadrunner) support on the Launchpad Pro Mk3 (high-speed LED system)
 - DAW integration: Session control on all targets, model-specific page navigation and native faders
 - Multiple built-in color palettes

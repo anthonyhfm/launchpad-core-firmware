@@ -4,7 +4,7 @@ mod abi;
 mod loader;
 mod protocol;
 use super::{AftertouchEvent, App, AppId, MidiEvent, SurfaceEvent};
-use crate::storage;
+use crate::{storage, sys::driver::common::usb};
 
 // The smallest /apps/a.capp catalog record takes 19 bytes. Even the largest
 // catalog (4080 bytes) has fewer than 256 entries. Use the same filter for
@@ -78,7 +78,7 @@ impl Apps {
     #[inline(never)]
     fn event(&mut self, kind: u32, payload: u32) {
         if let Some(app) = &self.running {
-            self.exit |= app.call(kind, payload);
+            self.exit |= app.call(kind, payload) != 0;
         }
     }
 
@@ -94,8 +94,38 @@ impl Apps {
     }
 
     pub fn receive(&mut self, data: &[u8]) -> Option<bool> {
-        data.starts_with(&[240, 0, 32, 41, 2, 127, 4])
-            .then(|| self.service.receive(data, self.running.is_some()))
+        match data.strip_prefix(&[0xf0, 0, 0x20, 0x29, 2, 0x7f])? {
+            [4, ..] => Some(self.service.receive(data, self.running.is_some())),
+            [6, 1, seq, len, rest @ .., 0xf7] => {
+                if data.len() <= usb::midi::STANDARD_SYSEX
+                    && let Some((id, payload)) = rest.split_at_checked(*len as usize)
+                    && loader::id_valid(id)
+                {
+                    self.receive_addressed(*seq, id, payload);
+                }
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+
+    // USB has already removed realtime bytes and rejected non-data bytes.
+    // The sequence number correlates the reply with one outstanding request.
+    fn receive_addressed(&mut self, seq: u8, id: &[u8], payload: &[u8]) {
+        let mut status = 1; // No matching, opted-in receiver.
+        if let Some(app) = &self.running
+            && app.accepts(id)
+        {
+            let msg = abi::SysEx {
+                ptr: payload.as_ptr(),
+                len: payload.len() as u32,
+            };
+            let result = app.call(abi::EVENT_SYSEX, &raw const msg as u32);
+            self.exit |= result & 1 != 0;
+            status = (result & abi::REJECTED) as u8;
+        }
+        let reply = [0xf0, 0, 0x20, 0x29, 2, 0x7f, 7, 1, seq, status, 0xf7];
+        let _ = usb::enqueue_tx_message(1, &reply);
     }
 }
 

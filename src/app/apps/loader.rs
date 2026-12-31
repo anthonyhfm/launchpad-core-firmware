@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Anthony Hofmeister
-use super::abi::{Entry, HostV1};
+use super::abi::{CAP_SYSEX, Entry, HostV1};
 use crate::{
     driver,
     storage::{self, Error, Reader, Result},
@@ -9,11 +9,12 @@ use crate::{
 
 const BIG: bool = cfg!(feature = "launchpad-pro-mk3");
 pub const MAX: usize = if BIG { 32768 } else { 8192 };
-pub const CAPS: u8 = if cfg!(any(feature = "launchpad-pro", feature = "launchpad-x")) {
-    15
-} else {
-    11
-};
+pub const CAPS: u8 = CAP_SYSEX
+    | if cfg!(any(feature = "launchpad-pro", feature = "launchpad-x")) {
+        15
+    } else {
+        11
+    };
 const MODEL: u8 = if BIG {
     1
 } else if cfg!(feature = "launchpad-x") {
@@ -64,6 +65,9 @@ pub struct Instance {
     state: usize,
     notes: usize,
     brightness: u8,
+    // Zero disables addressed delivery for packages without CAP_SYSEX.
+    id_len: u8,
+    id: [u8; 32],
 }
 
 struct Input<'a, 'b> {
@@ -151,24 +155,22 @@ pub(super) fn load(id: &[u8], reader: &mut Reader<'_>) -> Result<Instance> {
     // above static storage. No transfer can run with a live guest.
     let ram = unsafe { core::slice::from_raw_parts_mut(state as *mut u8, data + bss + NOTES) };
     let mut relocations = &[][..];
+    let mut got = [0; 32];
     if let Some(bytes) = mapped {
         let body = &bytes[32..];
-        if !body.starts_with(id) {
-            return Err(Error::InvalidPath);
-        }
+        got[..id.len()].copy_from_slice(&body[..id.len()]);
         input.crc = storage::update_crc(input.crc, body);
         let init = &body[meta + image..];
         ram[..data].copy_from_slice(&init[..data]);
         relocations = &init[data..];
     } else {
-        let mut got = [0; 32];
         input.take(&mut got[..id.len()])?;
-        if &got[..id.len()] != id {
-            return Err(Error::InvalidPath);
-        }
         input.skip(meta - id.len())?;
         input.take(unsafe { core::slice::from_raw_parts_mut(code as *mut u8, image) })?;
         input.take(&mut ram[..data])?;
+    }
+    if &got[..id.len()] != id {
+        return Err(Error::InvalidPath);
     }
     ram[data..].fill(0);
     // SAFETY: .data starts at an aligned state address and has whole words.
@@ -217,6 +219,12 @@ pub(super) fn load(id: &[u8], reader: &mut Reader<'_>) -> Result<Instance> {
         state,
         notes,
         brightness: driver::brightness(),
+        id: got,
+        id_len: if (h[7] | h[24]) & CAP_SYSEX != 0 {
+            h[20]
+        } else {
+            0
+        },
     })
 }
 
@@ -287,8 +295,12 @@ unsafe extern "aapcs" fn midi(context: *mut u8, port: u32, ptr: *const u8, len: 
 }
 
 impl Instance {
+    pub fn accepts(&self, id: &[u8]) -> bool {
+        self.id_len as usize == id.len() && self.id.starts_with(id)
+    }
+
     #[inline(never)]
-    pub fn call(&self, kind: u32, payload: u32) -> bool {
+    pub fn call(&self, kind: u32, payload: u32) -> u32 {
         let api = HostV1 {
             version: 1,
             size: core::mem::size_of::<HostV1>() as u16,
@@ -297,7 +309,7 @@ impl Instance {
             op,
             midi,
         };
-        unsafe { invoke(&api, kind, payload, self.state, self.entry) != 0 }
+        unsafe { invoke(&api, kind, payload, self.state, self.entry) }
     }
 
     pub fn finish(&self) {

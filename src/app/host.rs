@@ -503,6 +503,9 @@ impl AppHost {
                 }
                 self.setup.apps_changed(self.current == AppId::Setup);
             }
+            if self.current == AppId::Custom {
+                self.apply_requested_app_switch();
+            }
             return true;
         }
         if port == MidiPort::Daw

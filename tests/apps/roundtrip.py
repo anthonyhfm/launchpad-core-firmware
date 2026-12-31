@@ -12,7 +12,7 @@ from zlib import crc32
 
 import mido
 import send
-from capp import HEADER, PROFILES, ROOT
+from capp import CAPS, HEADER, PROFILES, ROOT
 from corefw import CAPABILITY, PREFIX, Client, DeviceError
 
 GLOW = (ROOT / "dist/glow.capp").read_bytes()
@@ -48,6 +48,11 @@ def run(emu, profile, legacy):
         reply = command("sysex", *data)
         assert reply.startswith(prefix), (data[:20], reply)
         return reply
+
+    def app_status(app_id, payload, status):
+        body = bytes([len(app_id)]) + app_id + payload
+        reply = command("sysex", *(PREFIX + b"\x06\x01\x7f" + body + b"\xf7"))
+        assert reply == PREFIX + bytes([7, 1, 127, status, 247]), reply
 
     def cli(*opts):
         # Only the OS ports are simulated. Exercise real mido framing, discovery,
@@ -127,7 +132,7 @@ def run(emu, profile, legacy):
         command("reboot")
         assert client.read("/apps/glow.capp") == GLOW
         for path in ["/.migrated", "/.legacy", "/settings", "/palettes"]:
-            expect("NOT_FOUND", lambda: client.stat(path))
+            expect("NOT_FOUND", lambda path=path: client.stat(path))
         print(model, "ignored old settings and kept the new app across reboot", flush=True)
         return
     assert cli("--check")["status"] == "OK"
@@ -210,6 +215,7 @@ def run(emu, profile, legacy):
     command("reboot")
     assert not client.info()["running"]
     assert [f["name"] for f in client.list("/apps")] == ["glow.capp", "probe.capp"]
+    app_status(b"glow", bytes([44, 1]), 1)
     enter_setup()
     idle = command("led", first)
     assert idle[1] > idle[2] > idle[0], idle
@@ -218,6 +224,24 @@ def run(emu, profile, legacy):
     tap(setup)
     assert client.info()["running"]
     expect("BUSY", lambda: client.remove("/apps/glow.capp"))
+    light = bytes([44, 1])
+    for wrong in (b"glo", b"glow2", b"glow" + b"x" * 28, b"probe"):
+        app_status(wrong, light, 1)
+    for invalid in (b"\x00", b"\x05glow", b"\x04Glow", b"\x21" + b"a" * 33):
+        assert not command("sysex", *(PREFIX + b"\x06\x01\x00" + invalid + b"\xf7"))
+    frame = bytes.fromhex("F0 00 20 29 02 7F 06 01 01 04 67 6C 6F 77 2C 01 F7")
+    assert not command("daw", *frame)
+    assert not command("sysex", *frame[:7], 2, *frame[8:])
+    assert not command("sysex", *frame[:-1], *bytes(601 - len(frame)), 247)
+    app_status(b"glow", b"", 2)
+    app_status(b"glow", bytes([40, 1]), 2)
+    assert not any(command("led", 44))
+    client.send_app("glow", light)
+    button(11, False)
+    assert command("led", 44)[1] > 0
+    client.send_app("glow", [44, 0])
+    button(11, False)
+    assert not any(command("led", 44))
     button(44, True)
     led = command("led", 44)
     assert led[1] > led[2] > led[0], led
@@ -233,6 +257,8 @@ def run(emu, profile, legacy):
         assert bytes([176, 41, 1]) in result, result
         assert bytes([144, 60, 99]) in result, result
         assert bytes([176, 54, 93]) in command("midi")
+        app_status(b"glow", light, 1)
+        client.send_app("probe", bytes(i & 127 for i in range(584)))
         pressure = (
             command("button", 45, 0.6, 250) + button(45, True, 250) + button(45, False)
         )
@@ -251,6 +277,9 @@ def run(emu, profile, legacy):
     # Replace the live catalog entry while Setup is visible.
     enter_setup()
     updated = bytearray(PROBE)
+    # A required capability opts in just like an optional one.
+    updated[7] |= CAPS["sysex"]
+    updated[24] &= ~CAPS["sysex"]
     updated[37] = ord("T")
     updated[25:28] = bytes.fromhex("2040ff")
     pack_into("<I", updated, 28, crc32(updated[32:], crc32(updated[:28])))
@@ -260,7 +289,8 @@ def run(emu, profile, legacy):
     rgb = catalog_color(second)
     assert rgb[2] > rgb[1] > rgb[0], rgb
     assert bytes([176, 41, 1]) in launch(second)
-    assert bytes([176, 42, 1]) in tap(44)
+    client.send_app("probe")
+    assert not client.info()["running"]
     enter_setup()
     tap(first)
     client.remove("/apps/glow.capp")
@@ -307,6 +337,8 @@ def run(emu, profile, legacy):
     size = profile["package"]
     extra = size - len(full)
     full.extend(bytes(extra))
+    # Legacy apps never opted in and must not receive an unknown event.
+    full[24] &= ~CAPS["sysex"]
     pack_into("<H", full, 8, HEADER.unpack_from(GLOW)[5] + extra)
     pack_into("<H", full, 14, profile["ram"])
     pack_into("<I", full, 28, crc32(full[32:], crc32(full[:28])))
@@ -338,6 +370,7 @@ def run(emu, profile, legacy):
         assert project[-6:] == bytes([0, 0, 48, 96, 6, 7])
     # Exercise the largest catalog stack frames while guest RAM is occupied.
     assert client.stat("/apps/glow.capp")["size"] == len(full)
+    app_status(b"glow", light, 1)
     assert len(list(client.list("/apps"))) == 1
     assert client.usage()["logical"]["apps"] == len(full)
     button(44, True)
