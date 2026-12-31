@@ -31,12 +31,16 @@ pub const PAGE: u32 = 1024;
 pub const START: u32 = if cfg!(feature = "launchpad-pro") {
     0x0801_bc00
 } else {
-    0x0801_c000
+    0x0801_0000
 };
 pub const END: u32 = START + CAP as u32;
 const LEGACY: usize = (0x0801_e000 - START) as usize;
-const CAP: usize = 16 * 1024;
-const MAX_FILE: usize = 6 * (2048 - 16);
+const CAP: usize = if cfg!(feature = "launchpad-mk2") {
+    65536
+} else {
+    16384
+};
+const MAX_FILE: usize = (CAP / 2048 - 2) * (2048 - 16);
 pub struct Flash {
     mem: Vec<u8>,
     supported: bool,
@@ -200,7 +204,9 @@ fn old_settings_are_discarded_without_an_import_commit() -> Result<()> {
         assert_eq!(settings::get().user_channels, [0, 0]);
         assert_ne!(settings::get().custom_palette, [[[23; 128]; 3]; 3]);
         assert_eq!(storage::usage()?.generation, 1);
-        assert_eq!(&snapshot()[16..], &original[16..]);
+        let root = disk_root(0);
+        assert_eq!(&snapshot()[..root], &original[..root]);
+        assert_eq!(&snapshot()[root + 16..], &original[root + 16..]);
         for path in ["/.legacy", "/.migrated", "/settings", "/palettes"] {
             assert!(!storage::exists(path)?);
         }
@@ -333,8 +339,8 @@ fn full_palette_set_survives_block_rotation() -> Result<()> {
 #[test]
 fn odd_stream_fragments_and_capacity() -> Result<()> {
     boot(vec![255; CAP], usize::MAX)?;
-    assert_eq!(storage::capacity()?, 16384);
-    assert_eq!(storage::available()?, 12288);
+    assert_eq!(storage::capacity()?, CAP as u32);
+    assert_eq!(storage::available()?, CAP as u32 - 4096);
     let input: Vec<_> = (0..MAX_FILE).map(|i| (i % 251) as u8).collect();
     storage::mkdir("/test")?;
     for n in [1, 3, 511, 1023, 2031, 2033] {
@@ -440,11 +446,12 @@ fn xip_full_size_and_interrupted_replacement() -> Result<()> {
     boot(vec![255; CAP], usize::MAX)?;
     let count = ops();
     let plan = storage::preflight(path, 8192)?;
-    assert_eq!((plan.blocks, plan.spare), (4, 2));
+    assert_eq!((plan.blocks, plan.spare), (4, CAP as u32 / 2048 - 6));
     assert_eq!(ops(), count);
     assert!(!storage::exists("/apps")?);
     upload(path, &[42; 8192])?;
     boot(snapshot(), usize::MAX)?;
+    #[cfg(feature = "launchpad-pro")]
     assert!(matches!(
         storage::preflight(path, 8192),
         Err(Error::NoSpace)
@@ -477,10 +484,11 @@ fn xip_fragmentation_and_root_collision() -> Result<()> {
     assert_eq!(upload("/apps/test.capp", &data), Err(Error::Corrupt));
     boot(snapshot(), usize::MAX)?;
     assert!(!storage::exists("/apps")?);
-    for i in 0..6 {
+    let files_count = CAP / 2048 - 2;
+    for i in 0..files_count {
         upload(&format!("/apps/{i}.capp"), &[42; 20])?;
     }
-    let mut files: Vec<_> = (0..6)
+    let mut files: Vec<_> = (0..files_count)
         .map(|i| {
             let p = format!("/apps/{i}.capp");
             (
@@ -494,7 +502,7 @@ fn xip_fragmentation_and_root_collision() -> Result<()> {
         storage::remove(p)?;
     }
     let usage = storage::usage()?;
-    assert_eq!(usage.available, 6144);
+    assert_eq!(usage.available, files_count as u32 * 1024);
     assert!(usage.contiguous < 6144);
     assert!(matches!(
         storage::preflight("/apps/z.capp", 6144),
@@ -522,6 +530,7 @@ fn settings_save_deferred_until_upload_commit() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "launchpad-pro")]
 #[path = "../sequencer/engine.rs"]
 mod sequencer;
 
@@ -545,7 +554,7 @@ fn image() -> Vec<u8> {
     snapshot()
 }
 fn disk_root(block: usize) -> usize {
-    block * 2048
+    (block * 2048 + CAP - 16384) % CAP
 }
 fn restore(mem: &[u8], cut: usize) -> Result<()> {
     boot(mem.to_vec(), cut)
@@ -590,5 +599,47 @@ fn stat_and_seeks_across_executable_pages() -> Result<()> {
         assert_eq!(n, (data.len() - pos).min(buf.len()));
         assert_eq!(buf[..n], data[pos..pos + n]);
     }
+    Ok(())
+}
+
+#[cfg(feature = "launchpad-mk2")]
+#[test]
+fn mk2_extends_existing_volume_without_moving_apps() -> Result<()> {
+    boot(vec![255; CAP], usize::MAX)?;
+    let path = "/apps/old.capp";
+    upload(path, &[42; 4096])?;
+    settings::load();
+    settings::update(|s| s.brightness = 3);
+    settings::save();
+    settings::flush_requested();
+    let mut old = snapshot();
+    let split = CAP - 16384;
+    assert!(old[..split].iter().all(|&b| b == 255));
+    old[..split].fill(0xa5); // Previous firmware's upper code.
+    boot(old.clone(), usize::MAX)?;
+    settings::load();
+    assert_eq!(settings::get().brightness, 3);
+    let addr = storage::read_stream(path, |r| Ok(r.xip().unwrap()))?;
+    assert!((0x0801_c000..=0x0801_f000).contains(&addr));
+    assert_eq!(snapshot(), old);
+    assert_eq!(ops(), 0);
+    // Force writes into the reclaimed area without crossing the physical wrap.
+    let mut reclaimed = 0;
+    for i in 0..4 {
+        let name = format!("/apps/{i}.capp");
+        upload(&name, &[i + 1; 8192])?;
+        let addr = storage::read_stream(&name, |r| Ok(r.xip().unwrap()))?;
+        assert!((0x0801_0000..=0x0801_e000).contains(&addr));
+        if addr < 0x0801_c000 {
+            assert!(addr + 8192 <= 0x0801_c000);
+            reclaimed += 1;
+        }
+        assert_eq!(&snapshot()[addr - START as usize..][..8192], &[i + 1; 8192]);
+    }
+    assert!(reclaimed >= 3);
+    boot(snapshot(), usize::MAX)?;
+    let mut data = [0; 4096];
+    assert_eq!(storage::read(path, &mut data)?, data.len());
+    assert_eq!(data, [42; 4096]);
     Ok(())
 }

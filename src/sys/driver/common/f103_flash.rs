@@ -9,7 +9,10 @@ use stm32_metapac::FLASH;
 #[cfg(feature = "launchpad-pro")]
 pub(crate) const START: u32 = 0x0801_bc00;
 #[cfg(feature = "launchpad-mk2")]
-pub(crate) const START: u32 = 0x0801_c000;
+pub(crate) const START: u32 = 0x0801_0000;
+#[cfg(feature = "launchpad-mk2")]
+pub(crate) const END: u32 = 0x0802_0000;
+#[cfg(feature = "launchpad-pro")]
 pub(crate) const END: u32 = START + 16 * 1024;
 pub(crate) const PAGE: u32 = 1024;
 

@@ -9,7 +9,17 @@ use crate::driver::launchpad_mk2::flash::{END, Flash, PAGE, START};
 use crate::driver::launchpad_pro::flash::{END, Flash, PAGE, START};
 
 pub(crate) type Bus = Flash;
-pub(super) const XIP_BASE: usize = START as usize;
+// Preserve the original eight logical blocks at 0x0801c000. The reclaimed
+// code area follows them logically, so existing catalogs need no rewrite.
+pub(super) fn physical(block: u32) -> u32 {
+    #[cfg(feature = "launchpad-mk2")]
+    let block = (block + (0x0801_c000 - START) / SIZE) % COUNT;
+    block
+}
+
+pub(super) fn xip_address(block: u32) -> usize {
+    (START + physical(block) * SIZE) as usize
+}
 pub(super) const SIZE: u32 = PAGE * 2;
 pub(super) const STEP: u32 = PAGE;
 pub(super) const FIRST_PAGE_PREFIX: u32 = 0;
@@ -32,7 +42,7 @@ fn address(block: u32, offset: u32, len: usize) -> Result<u32> {
     if block >= COUNT || offset >= SIZE || len > (SIZE - offset) as usize {
         return Err(Error::Bounds);
     }
-    Ok(block * SIZE + offset)
+    Ok(physical(block) * SIZE + offset)
 }
 
 // Recognize only the old record's footprint before formatting. The optional
@@ -166,7 +176,7 @@ impl Device {
         }
         let mut pos = address(block, off, data.len())?;
         if let Some((prev, low)) = self.pending.take() {
-            let high = if pos <= prev && prev / SIZE == block {
+            let high = if pos <= prev && prev / SIZE == physical(block) {
                 0xff
             } else if pos == prev + 1 && !data.is_empty() {
                 pos += 1;

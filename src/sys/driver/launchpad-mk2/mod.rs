@@ -7,7 +7,6 @@ pub mod grid;
 pub mod inputs;
 pub mod leds;
 pub mod runtime;
-mod startup;
 pub mod usb;
 
 use crate::app::{AppHost, AppId, SurfaceEvent};
@@ -119,11 +118,6 @@ async fn main(_spawner: Spawner) {
             }
         }
 
-        if app_host.flush_project(sysex) {
-            // Single-bank flash stalled the task. Service queued input
-            // before the next tick instead of replaying stale MIDI clocks.
-            next_tick = Instant::now() + Duration::from_millis(1);
-        }
         settings::flush_requested();
     }
 }

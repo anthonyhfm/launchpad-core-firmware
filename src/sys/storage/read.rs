@@ -110,7 +110,7 @@ impl Reader<'_> {
     pub(crate) fn xip(&self) -> Option<usize> {
         #[cfg(any(feature = "launchpad-pro", feature = "launchpad-mk2"))]
         if extent(self.block) {
-            return Some(XIP_BASE + ((self.block - XIP) * SIZE) as usize);
+            return Some(xip_address(self.block - XIP));
         }
         None
     }

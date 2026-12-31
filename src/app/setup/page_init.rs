@@ -23,7 +23,10 @@ pub(super) const MODES: &[(AppId, u32, u32)] = &[
     (AppId::Scale, 0xff0080, 0x400020),
     #[cfg(not(feature = "launchpad-pro-mk3"))]
     (AppId::Chord, 0xff8000, 0x402000),
-    #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+    #[cfg(all(
+        corefs,
+        not(any(feature = "launchpad-pro-mk3", feature = "launchpad-mk2"))
+    ))]
     (AppId::Sequencer, 0x00ceff, 0x003040),
 ];
 

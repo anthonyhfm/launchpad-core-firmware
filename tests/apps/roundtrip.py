@@ -114,7 +114,7 @@ def run(emu, profile, legacy):
 
     model = profile["model"]
     setup = 100 if model in ("lpp", "lppmk3") else 95
-    first, second = {"lppmk3": (21, 22), "lpx": (23, 31)}.get(model, (32, 33))
+    first, second = {"mk2": (31, 32), "lppmk3": (21, 22), "lpx": (23, 31)}.get(model, (32, 33))
     assert exchange(CAPABILITY, PREFIX + b"\x03")[12] & 32
     client = Client(exchange)
     info = client.info()
@@ -186,6 +186,8 @@ def run(emu, profile, legacy):
         == usage["capacity"]
     )
     assert usage["logical"]["apps"] == len(GLOW) + len(PROBE)
+    if model == "mk2":
+        assert usage["capacity"] == 65536
     if model == "lppmk3":
         # Every odd sector belongs to NAFFS. One path spans 17 isolated blocks.
         assert usage["capacity"] == 2046 * 4080
@@ -316,7 +318,7 @@ def run(emu, profile, legacy):
     assert client.read("/apps/glow.capp") == full
     command("reboot")
     enter_setup()
-    if model != "lppmk3":
+    if model not in ("lppmk3", "mk2"):
         # Switching straight from a dirty sequencer into the largest
         # guest has to leave room for both the save and the app's RAM.
         launch(22 if model == "lpx" else 31)
@@ -330,7 +332,7 @@ def run(emu, profile, legacy):
     assert command("led", first)[1] > idle[1]
     tap(setup)
     assert client.info()["running"]
-    if model != "lppmk3":
+    if model not in ("lppmk3", "mk2"):
         project = client.read("/seq00")
         assert len(project) == 239 and project[:4] == b"SEQ\x02"
         assert project[-6:] == bytes([0, 0, 48, 96, 6, 7])

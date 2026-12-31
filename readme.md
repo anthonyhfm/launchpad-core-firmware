@@ -14,7 +14,7 @@ CoreFW is a full reimplementation of the firmware for the Novation Launchpad dev
 > [!WARNING]
 > **Back up your data before flashing.** On first boot, CoreFW replaces user settings and Custom Modes on X and Mini MK3, and projects and templates on Pro MK3. There is no confirmation screen. On the original Pro, reinstalling Novation firmware 182 overwrites part of coreFS. Check the [release notes](../../releases) for your model before installing.
 
-Follow the [installation guide](https://fw.anthonyhfm.dev) or download a [release](../../releases) and flash it through the bootloader's MIDI port. **Launchpad MK2 requires two files from the same release.** Follow the [MK2 installation order](#flashing-the-firmware-manually).
+Follow the [installation guide](https://fw.anthonyhfm.dev) or download a [release](../../releases) and flash it through the bootloader's MIDI port.
 
 ### Pro MK3 storage and rollback
 
@@ -111,7 +111,7 @@ Run `sh tests/note.sh` for the Note, Scale and Chord tests across all seven devi
 - Complete native Live instrument modes
 - Note Mode
 - Extend Components support to older Launchpads
-- Sequencer Mode
+- Sequencer Mode (X, Mini MK3, Pro and Pro MK3)
 - Core Configurator app
 
 ... and more to come!
@@ -138,7 +138,9 @@ Available `<device>` targets:
 | `minimk1` | Launchpad Mini Mk1     |
 | `lps`     | Launchpad S            |
 
-The MK2 build uses 48 KiB of extra code space and 16 KiB of internal coreFS storage on 128 KiB units. `cargo mk2` and `cargo all` produce `build/mk2/01-install.syx` and `build/mk2/02-core.syx`.
+On 128 KiB MK2 units the firmware fits in the 50 KiB application slot. The upper 64 KiB is reserved for coreFS (60 KiB free on an empty volume). Custom apps remain supported. The MK2 build omits the sequencer. `cargo mk2` and `cargo all` produce `build/core-launchpad-mk2.syx`.
+
+Back up files before changing firmware. Existing 16 KiB coreFS volumes expand in place. Returning to the old two-file release can overwrite files in the expanded area. Unrecognized storage can leave settings in RAM only.
 
 To build all standard targets at once:
 
@@ -148,7 +150,7 @@ cargo all
 
 ### Flashing the firmware manually
 
-For **Launchpad MK2**, hold Session, User 1, User 2 and Mixer while connecting USB. Send `core-launchpad-mk2-01-install.syx`, wait for the bootloader to reconnect, then send `core-launchpad-mk2-02-core.syx` from the same release.
+For **Launchpad MK2**, hold Session, User 1, User 2 and Mixer while connecting USB. Send `core-launchpad-mk2.syx` once.
 
 For Launchpad X, enter bootloader mode as follows.
 

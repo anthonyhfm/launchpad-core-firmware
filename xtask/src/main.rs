@@ -2,8 +2,6 @@
 // Copyright (C) 2025-2026 Anthony Hofmeister
 // Copyright (C) 2026 ZephyrCodesStuff
 
-mod mk2;
-
 use std::env;
 use std::error::Error;
 use std::fmt::Write as _;
@@ -588,9 +586,9 @@ fn package(
     if release {
         cargo_args.push("--release");
     }
-    // The X and Mini share an 80 KiB application partition. Optimize the
+    // X, Mini and MK2 have small application partitions. Optimize the
     // full image for size there, including drivers and instrument-grid.
-    if matches!(cfg.device, "lpx" | "mini") || (cfg.device == "lpp" && !release) {
+    if matches!(cfg.device, "lpx" | "mini" | "mk2") || (cfg.device == "lpp" && !release) {
         let level = if release {
             r#"profile.release.opt-level="z""#
         } else {
@@ -600,7 +598,7 @@ fn package(
     }
     let pro_flags;
     if release && matches!(cfg.device, "lpp" | "mk2" | "lppmk3") {
-        // Keep -O3. Limit unrolling and duplication of branch tails, and
+        // Limit unrolling and duplication of branch tails, and
         // outline repeated Thumb instruction sequences during final LTO.
         cargo_args[0] = "rustc";
         cargo_args.push("--");
@@ -671,9 +669,6 @@ fn package(
         .join(format!("{}.syx", cfg.artifact_stem));
 
     let objcopy_bin = find_objcopy()?;
-    if cfg.device == "mk2" {
-        return mk2::package(repo, &cfg, version, &elf, &objcopy_bin);
-    }
     let elf_arg = elf.display().to_string();
     let bin_arg = bin.display().to_string();
     if let Some(pad_to) = cfg.objcopy_pad_to {
@@ -697,6 +692,13 @@ fn package(
             &["-O", "binary", &elf_arg, &bin_arg],
             repo,
         )?;
+    }
+    if cfg.device == "mk2" {
+        let size = fs::metadata(&bin)?.len();
+        let free = (50 * 1024u64)
+            .checked_sub(size)
+            .ok_or("MK2 image exceeds 50 KiB")?;
+        println!("MK2 firmware: {size} bytes, {free} bytes free");
     }
     run(
         "python3",
@@ -759,7 +761,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mk2_default_and_all_use_the_two_image_build() {
+    fn mk2_default_and_all_use_the_single_image_build() {
         assert_eq!(
             ALL_DEVICES
                 .iter()

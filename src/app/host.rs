@@ -17,7 +17,10 @@ use crate::sys::sysex;
 const SETUP_HOLD_TICKS: u16 = 500;
 #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
 const LIVE_APP: AppId = AppId::Daw;
-#[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+#[cfg(all(
+    corefs,
+    not(any(feature = "launchpad-pro-mk3", feature = "launchpad-mk2"))
+))]
 const LIVE_APP: AppId = AppId::Sequencer;
 #[cfg(feature = "no-setup-btn")]
 const SETUP_HOLD_BUTTON_INDEX: u8 = 95;
@@ -49,7 +52,10 @@ pub struct AppHost {
     #[cfg(not(feature = "no-setup-btn"))]
     setup_button_active: bool,
     daw: DawApp,
-    #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+    #[cfg(all(
+        corefs,
+        not(any(feature = "launchpad-pro-mk3", feature = "launchpad-mk2"))
+    ))]
     sequencer: super::sequencer::Sequencer,
 }
 
@@ -75,7 +81,10 @@ impl AppHost {
             #[cfg(any(feature = "launchpad-pro", feature = "compact-note"))]
             note: super::note::NoteApp::new(),
             programmer: ProgrammerApp::new(),
-            #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+            #[cfg(all(
+                corefs,
+                not(any(feature = "launchpad-pro-mk3", feature = "launchpad-mk2"))
+            ))]
             sequencer: super::sequencer::Sequencer::NEW,
             daw: DawApp::new(),
             pending_host_switch: None,
@@ -105,7 +114,10 @@ impl AppHost {
             AppId::Setup => &mut self.setup,
             AppId::Performance => &mut self.performance,
             AppId::Programmer => &mut self.programmer,
-            #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+            #[cfg(all(
+                corefs,
+                not(any(feature = "launchpad-pro-mk3", feature = "launchpad-mk2"))
+            ))]
             AppId::Sequencer => &mut self.sequencer,
             AppId::Daw => &mut self.daw,
             AppId::PaletteEditor => &mut self.palette_editor,
@@ -126,7 +138,10 @@ impl AppHost {
     }
 
     pub fn init(&mut self) {
-        #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+        #[cfg(all(
+            corefs,
+            not(any(feature = "launchpad-pro-mk3", feature = "launchpad-mk2"))
+        ))]
         self.sequencer.init();
         #[cfg(all(corefs, feature = "launchpad-pro-mk3"))]
         self.daw.seq.init();
@@ -201,7 +216,7 @@ impl AppHost {
     pub fn route_surface_event(&mut self, event: SurfaceEvent) {
         // On compact RGB models Session is reserved for the Setup hold gesture.
         // The Setup timer clears setup_hold_active before its synthetic release.
-        #[cfg(all(corefs, feature = "no-setup-btn"))]
+        #[cfg(all(corefs, feature = "no-setup-btn", not(feature = "launchpad-mk2")))]
         if self.current == AppId::Sequencer && event.index == SETUP_HOLD_BUTTON_INDEX {
             if !event.pressed && self.setup_hold_active {
                 self.sequencer.on_surface(SurfaceEvent {
@@ -238,7 +253,10 @@ impl AppHost {
     // DAW follows physical labels; Setup rotates only its main grid.
     #[inline(never)]
     fn to_canonical_index(&self, raw_index: u8) -> u8 {
-        #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+        #[cfg(all(
+            corefs,
+            not(any(feature = "launchpad-pro-mk3", feature = "launchpad-mk2"))
+        ))]
         if self.current == AppId::Sequencer {
             return rotation::to_canonical_grid_only(raw_index);
         }
@@ -307,7 +325,10 @@ impl AppHost {
             return;
         }
 
-        #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+        #[cfg(all(
+            corefs,
+            not(any(feature = "launchpad-pro-mk3", feature = "launchpad-mk2"))
+        ))]
         if self.current == AppId::Sequencer {
             self.sequencer.on_midi(event);
             Self::handle_led_tempo_event(&event);
@@ -365,7 +386,7 @@ impl AppHost {
 
     // A project and catalog together use much of the F103 stack. Start
     // the write here after returning from USB, DIN and surface handlers.
-    #[cfg(all(corefs, not(feature = "components")))]
+    #[cfg(all(corefs, feature = "launchpad-pro"))]
     pub(crate) fn flush_project(
         &mut self,
         sysex: &mut crate::driver::common::usb::midi::SysexReceiver,
@@ -373,7 +394,7 @@ impl AppHost {
         self.sequencer.pending_transfer() && self.commit_project(sysex)
     }
 
-    #[cfg(all(corefs, not(feature = "components")))]
+    #[cfg(all(corefs, feature = "launchpad-pro"))]
     #[inline(never)]
     fn commit_project(
         &mut self,

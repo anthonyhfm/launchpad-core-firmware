@@ -1380,7 +1380,6 @@ fn main() {
     println!("Pro MK3 passed including reboot");
     for (model, name) in [
         (Model::Pro, "lpp"),
-        (Model::Mk2, "mk2"),
         (Model::X, "lpx"),
         (Model::MiniMk3, "mini"),
     ] {

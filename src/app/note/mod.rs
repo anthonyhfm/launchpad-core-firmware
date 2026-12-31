@@ -25,7 +25,7 @@ const PRO: bool = cfg!(feature = "launchpad-pro");
 const OFF: u8 = 255;
 const PIANO: [u8; 12] = [51, 62, 52, 63, 53, 54, 65, 55, 66, 56, 67, 57];
 
-#[cfg(corefs)]
+#[cfg(all(corefs, not(feature = "launchpad-mk2")))]
 pub(super) fn sequencer_scale(i: u8) -> &'static [u8] {
     // Pro MK3 ordering. The original Pro starts with 24 other presets.
     if i == 7 {

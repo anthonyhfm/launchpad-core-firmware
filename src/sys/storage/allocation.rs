@@ -45,6 +45,10 @@ impl Catalog {
                 if file.size == 0 || file.size > 8192 {
                     return Err(Error::Corrupt);
                 }
+                #[cfg(feature = "launchpad-mk2")]
+                if physical(file.first - XIP) + file.size.div_ceil(SIZE) > COUNT {
+                    return Err(Error::Corrupt);
+                }
                 for i in 0..file.size.div_ceil(SIZE) {
                     free.claim(file.first - XIP + i)?;
                 }
@@ -154,6 +158,11 @@ impl Free {
     pub(super) fn run(&self, need: u32) -> (u32, u32) {
         let (mut current, mut best, mut start) = (0, 0, 0);
         for i in 0..COUNT {
+            // Executable apps must occupy physically contiguous flash.
+            #[cfg(feature = "launchpad-mk2")]
+            if physical(i) == 0 {
+                current = 0;
+            }
             if self.bits[(i / 32) as usize] & (1 << (i % 32)) != 0 {
                 current = 0;
                 continue;

@@ -17,7 +17,7 @@ mod note;
 pub mod palette_editor;
 pub mod performance;
 pub mod programmer;
-#[cfg(corefs)]
+#[cfg(all(corefs, not(feature = "launchpad-mk2")))]
 mod sequencer;
 pub mod setup;
 
@@ -39,7 +39,10 @@ pub enum AppId {
     Scale,
     #[cfg(not(feature = "launchpad-pro-mk3"))]
     Chord,
-    #[cfg(all(corefs, not(feature = "launchpad-pro-mk3")))]
+    #[cfg(all(
+        corefs,
+        not(any(feature = "launchpad-pro-mk3", feature = "launchpad-mk2"))
+    ))]
     Sequencer,
     Daw,
     PaletteEditor,

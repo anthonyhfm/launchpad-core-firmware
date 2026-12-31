@@ -16,7 +16,7 @@ for model in lpx mini lpp mk2 lppmk3; do
     deps="target/$triple/release/core.d"
     for module in project/single project/slots transfer lite controls render print; do
         case "$model:$module" in
-            lppmk3:project/single|lppmk3:lite) expected=absent ;;
+            mk2:*|lppmk3:project/single|lppmk3:lite) expected=absent ;;
             lppmk3:*|*:project/single|*:lite) expected=present ;;
             *) expected=absent ;;
         esac
